@@ -121,13 +121,47 @@ class DuChildrenTests(unittest.TestCase):
                 if str(path).endswith('mounted'):  # pretend another filesystem is mounted here
                     return os.stat_result((st.st_mode, st.st_ino, st.st_dev + 1) + tuple(st)[3:])
                 return st
-            fake_du = lambda cmd, timeout=180: '2048\t' + cmd[-1]
+            fake_du = lambda cmd, timeout=180, **_: '2048\t' + cmd[-1]
             with patch.object(scan.os, 'lstat', fake_lstat), patch.object(scan, 'run', fake_du):
                 mac = [r['name'] for r in scan.du_children(str(root), min_kb=1)]
                 linux = [r['name'] for r in scan.du_children(str(root), min_kb=1, same_volume=False)]
         scan.SCAN_ERRORS.clear()
         self.assertEqual(mac, ['local'])
         self.assertEqual(sorted(linux), ['local', 'mounted'])
+
+class DuTimeoutTests(unittest.TestCase):
+    """A du that times out must show up in warnings, not just vanish from the results.
+
+    scan.py sizes up to 8 children in parallel; with a ceiling tight enough to trip on
+    the largest directories (~/.treehouse 81s, ~/Library 35s) the report lost 254 GB
+    and still claimed `warnings: []`.
+    """
+    def setUp(self):
+        scan.SCAN_ERRORS.clear()
+        self.addCleanup(scan.SCAN_ERRORS.clear)
+    def test_timeout_child_is_reported_not_silently_dropped(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp); (root / 'fast').mkdir(); (root / 'slow').mkdir()
+            def fake_run(cmd, **kwargs):
+                if str(cmd[-1]).endswith('slow'):
+                    raise subprocess.TimeoutExpired(cmd, kwargs.get('timeout') or 0)
+                return subprocess.CompletedProcess(cmd, 0, '2048\t' + cmd[-1], '')
+            with patch.object(scan.subprocess, 'run', fake_run):
+                names = [r['name'] for r in scan.du_children(str(root), min_kb=1)]
+        self.assertEqual(names, ['fast'])
+        self.assertEqual(len(scan.SCAN_ERRORS), 1)
+        warning = next(iter(scan.SCAN_ERRORS))
+        self.assertIn('slow', warning)
+        self.assertIn('超时', warning)
+    def test_no_timeout_leaves_warnings_empty(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp); (root / 'a').mkdir()
+            fake_run = lambda cmd, **kwargs: subprocess.CompletedProcess(cmd, 0, '2048\t' + cmd[-1], '')
+            with patch.object(scan.subprocess, 'run', fake_run):
+                names = [r['name'] for r in scan.du_children(str(root), min_kb=1)]
+        self.assertEqual(names, ['a'])
+        self.assertEqual(scan.SCAN_ERRORS, set())
+
 
 class LinuxDiskTests(unittest.TestCase):
     """GNU df output -> disk overview; df Used on ZFS is per dataset (children excluded)."""

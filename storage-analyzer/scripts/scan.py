@@ -57,9 +57,14 @@ import re
 import subprocess
 
 
-def run(cmd, timeout=180):
+def run(cmd, timeout=180, timeout_note=""):
+    """Run cmd, return stdout. A timeout is silent unless `timeout_note` is given."""
     try:
         return subprocess.run(cmd, capture_output=True, text=True, timeout=timeout).stdout
+    except subprocess.TimeoutExpired:
+        if timeout_note:
+            SCAN_ERRORS.add(f"{timeout_note}：{cmd[-1]}（超过 {timeout}s 未完成，可能遗漏体量，请单独复核）")
+        return ""
     except Exception:
         return ""
 
@@ -96,11 +101,18 @@ def detect_clusters(items):
     return processed
 
 
-def du_single(child, timeout=45, same_volume=True):
+# Seconds allowed for one directory. Scans size up to 8 children in parallel on the
+# same disk, so this has to clear the slowest child measured alone (81s for a 123 GB
+# home subdirectory); a timeout drops that directory from the report.
+DU_TIMEOUT = 300
+
+
+def du_single(child, timeout=DU_TIMEOUT, same_volume=True):
     if os.path.islink(child):
         return None
     # -x: stay on this volume, so mounts nested deeper are not counted.
-    out = run(["du", "-skx" if same_volume else "-sk", child], timeout=timeout)
+    out = run(["du", "-skx" if same_volume else "-sk", child], timeout=timeout,
+              timeout_note="已跳过（du 超时）")
     m = re.match(r"\s*(\d+)", out)
     if not m:
         return None
@@ -200,7 +212,7 @@ def dev_caches_macos():
                 return None
         except OSError:
             return None
-        out = run(["du", "-skx", path], timeout=180)
+        out = run(["du", "-skx", path], timeout=DU_TIMEOUT, timeout_note="已跳过（du 超时）")
         m = re.match(r"\s*(\d+)", out)
         if not m:
             return None
