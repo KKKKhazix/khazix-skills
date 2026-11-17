@@ -36,11 +36,11 @@ python3 "$STORAGE_SKILL_DIR/scripts/scan.py" > storage_scan.json
 ```
 
 `scan.py` 自动识别系统（`sys.platform`）：
-- **macOS**：扫 home、library、caches、containers、group_containers、app_support、applications、downloads、dev_caches，用 `du -x` 算大小（不跨卷）。挂载点会被跳过并写进 `warnings`，例如 Xcode 的 `~/Library/Developer/CoreDevice/DeviceFS`：它是模拟器/设备文件系统的虚拟挂载，显示几十 GB 但不占本盘空间，不要当成清理项。二次深入查看时同样用 `du -x`。
+- **macOS**：通过 `stat` + `diskutil apfs list` 自动发现 APFS 容器动态边界、物理总容量、空闲容量及所有卷角色（Data 卷、Preboot、只读系统快照、VM 交换、Recovery），多线程并发扫描 home、library、caches、containers、group_containers、app_support、applications、downloads、dev_caches，并自适应下钻 `home_subdirs`（~/.local/share、~/.config/colima 等）与 `system_storage`（TeX Live、命令行工具、AssetsV2、Chrome CoW 代码签名克隆集群等），自动聚类 CoW 克隆目录。算大小用 `du -x`（不跨卷）；挂载点会被跳过并写进 `warnings`，例如 Xcode 的 `~/Library/Developer/CoreDevice/DeviceFS`：它是模拟器/设备文件系统的虚拟挂载，显示几十 GB 但不占本盘空间，不要当成清理项。二次深入查看时同样用 `du -x`。
 - **Windows**：扫 user_profile、appdata_local、appdata_roaming、temp、downloads、program_files(_x86)、dev_caches，用 `os.scandir` 算大小；`system.disks` 含所有盘符。
 - **Linux**：扫 home、`.cache`、`.local/share`、downloads、`/var`、`/tmp`、dev_caches（pip/uv/cargo/npm/go/docker/snap 等），用 `du` 算大小，不跳过挂载点（ZFS 数据集、btrfs 子卷和本盘同池）；`system.disks` 来自 GNU `df`，按 ZFS 池或设备合并，主盘是装着 `/` 的那个（解析失败时降级为根分区信息）。
 
-输出 JSON：`system`（系统/磁盘信息，含 `disk_name` 主盘名 + `disks` 全部盘）+ `groups`（各组子目录大小，已降序、过滤 50MB 以下）。Windows 同次扫描复用子目录统计，避免重复遍历。顶层分组存在父子包含关系，不能直接相加；可释放空间还受硬链接、压缩和回收站保留影响。读取 `warnings`，把其中没读全的路径写进分析结果的 `denied`（报告只渲染 `denied`，不渲染 `warnings`）；被跳过的挂载点在 `summary.overview` 或对话摘要里说明。读不到的目录标 `denied`，需在报告里列出并提示遗漏体量。
+输出 JSON：`system`（系统/磁盘信息，含 `apfs_container` 容器全貌、`system_overhead` 基础系统保留卷开销、`disk_name` 主盘名 + `disks` 全部盘）+ `groups`（各组子目录大小，已降序、过滤 50MB 以下）。多线程并发处理，macOS 通常 30~90 秒完成；Windows 同次扫描复用子目录统计，避免重复遍历。顶层分组存在父子包含关系，不能直接相加；可释放空间还受硬链接、压缩和回收站保留影响。读取 `warnings`，把其中没读全的路径写进分析结果的 `denied`（报告只渲染 `denied`，不渲染 `warnings`）；被跳过的挂载点在 `summary.overview` 或对话摘要里说明。读不到的目录标 `denied`，需在报告里列出并提示遗漏体量。
 
 Windows 使用 `py -3` 或 `python`；在 PowerShell 用 `py -3 "$STORAGE_SKILL_DIR/scripts/scan.py" | Out-File -Encoding utf8 storage_scan.json`，后续 JSON 读取支持 UTF-8 BOM。PowerShell 同样先设置 `$STORAGE_SKILL_DIR` 为实际绝对目录。
 
@@ -94,7 +94,9 @@ python3 "$STORAGE_SKILL_DIR/scripts/build_report.py" storage_analysis.json stora
 
 注意 `summary.overview` 要写成一句话洞察（直接说最大占用是什么、能释放多少），不要重复总/已用/可用数字——那些已在卡片大数字里显示。overview 渲染在"执行建议"小节开头作引子（普通文字），紧接着是 `summary.priority` 优先级清单。
 
-磁盘进度条把"已用"拆成分段：绿(可自动清)+橙(需手动)+红(已识别的不建议动项)+蓝(系统及其他，自动取 已用−绿−橙−红 的余量)，余下为可用(灰底)。`summary.tier_stats` 的 green / yellow / red 三个值都要以可解析的 GB 数字开头（如 "约 27.8 GB"），脚本从中取数算分段；蓝色段和"系统及其他"pill 由模板自动算余量。
+磁盘进度条把"已用"拆成分段：绿(可自动清)+橙(需手动)+红(已识别的不建议动项)+蓝(数据卷其他，自动取 已用−绿−橙−红−系统卷 的余量)+紫(macOS 系统保留卷：Preboot/快照/VM/Recovery)，余下为可用(灰底)。`summary.tier_stats` 的 green / yellow / red 三个值都要以可解析的 GB 数字开头（如 "约 27.8 GB"），脚本从中取数算分段；蓝色段和"数据卷其他"pill 由模板自动算余量。如果存在 APFS 容器信息，还会展开显示各卷角色的容量 chip。
+
+注意：对 APFS CoW 克隆副本（如 Chrome `code_sign_clone` 集群），其在 `du` 统计下呈现为逻辑大小，但由于与宿主 App 共享物理存储块，删除副本仅释放差分块。此类项在分析中应标明 `CoW 块共享`，不要把逻辑大小计入绿灯的预估可释放空间中。
 
 pills 只渲染解析出的纯数字（如"约 5.5 GB"），不显示数据里的附注，所以 tier_stats 三个值写干净的数字即可，别加"仅已识别项/系统未计"这类道歉式说明——系统文件本来就归在蓝色段，红色只放你能量化的 🔴 项（重复应用、可卸载大应用等），量不准的系统文件/快照自然落到蓝色。
 

@@ -31,7 +31,14 @@
   .bar i.seg-yellow{background:var(--yellow)}
   .bar i.seg-red{background:var(--red)}
   .bar i.seg-blue{background:var(--accent)}
+  .bar i.seg-purple{background:#8b5cf6}
   .bar i+i{border-left:1.5px solid #fff}
+  .cow-badge{display:inline-block;background:#eef2ff;color:#4f46e5;font-size:11px;font-weight:600;padding:2px 7px;border-radius:4px;margin-left:6px;border:1px solid #c7d2fe;vertical-align:middle}
+  .apfs-container-box{margin-top:16px;padding:14px 16px;background:#f8fafc;border:1px solid #e2e8f0;border-radius:10px;font-size:13px;color:var(--sub)}
+  .apfs-vols{display:flex;flex-wrap:wrap;gap:8px;margin-top:10px}
+  .apfs-vol-chip{background:#fff;border:1px solid #cbd5e1;padding:5px 12px;border-radius:6px;font-size:12px;display:inline-flex;align-items:center;gap:6px;color:var(--ink)}
+  .apfs-vol-chip b{color:var(--ink);font-variant-numeric:tabular-nums}
+  .apfs-vol-chip.current{border-color:#165dff;color:#165dff;font-weight:600;background:#e8f3ff}
   .lead{font-size:14px;line-height:1.7;margin-bottom:12px}
   .stats{display:flex;flex-wrap:wrap;gap:24px}
   .stat .k{font-size:12px;color:var(--sub)}
@@ -70,7 +77,7 @@
   td.size{font-weight:700;font-variant-numeric:tabular-nums;white-space:nowrap}
   td.path{font-family:"SF Mono",ui-monospace,monospace;font-size:12px;color:var(--sub);word-break:break-all}
   .dot{display:inline-block;width:9px;height:9px;border-radius:50%}
-  .dot.green{background:var(--green)} .dot.yellow{background:var(--yellow)} .dot.red{background:var(--red)} .dot.blue{background:var(--accent)}
+  .dot.green{background:var(--green)} .dot.yellow{background:var(--yellow)} .dot.red{background:var(--red)} .dot.blue{background:var(--accent)} .dot.purple{background:#8b5cf6}
 
   /* item cards */
   .item{background:var(--card);border-radius:var(--radius);box-shadow:var(--shadow);
@@ -177,23 +184,25 @@ function cmdBlock(c){
 function renderSystem(s, sm){
   document.getElementById('meta').textContent =
     `生成于 ${DATA.generated_at}　·　扫描耗时 ${DATA.scan_seconds||'?'}s`;
-  // 已用部分分段：绿(可自动清)+橙(需手动)+红(已识别的不建议动项)+蓝(其他/系统等未归类的已用)，余下灰底为可用
+  // 已用部分分段：绿(可自动清)+橙(需手动)+红(已识别的不建议动项)+蓝(数据卷其他)+紫(系统卷保留)，余下灰底为可用
   const total = parseGB(s.disk_total) || 1;
   const used = parseGB(s.disk_used);
   const ts = sm && sm.tier_stats;
   const g = ts ? parseGB(ts.green) : 0;
   const y = ts ? parseGB(ts.yellow) : 0;
   const r = ts ? parseGB(ts.red) : 0;
-  const other = Math.max(0, used - g - y - r); // 既非红黄绿、也未单独列出的已用空间（系统+零碎文件）
+  const sysOver = s.system_overhead ? parseGB(s.system_overhead) : 0;
+  const other = Math.max(0, used - g - y - r - sysOver); // 既非红黄绿、也非系统保留的常规数据卷占用
   let bar;
-  if(g > 0 || y > 0 || r > 0){
+  if(g > 0 || y > 0 || r > 0 || sysOver > 0){
     const seg=(v,cls,label)=> v>0?`<i class="${cls}" style="width:${(v/total*100).toFixed(2)}%" title="${label}：约 ${v.toFixed(1)} GB"></i>`:'';
-    bar = seg(g,'seg-green','可自动清')+seg(y,'seg-yellow','需手动')+seg(r,'seg-red','谨慎清理')+seg(other,'seg-blue','系统及其他');
+    bar = seg(g,'seg-green','可自动清')+seg(y,'seg-yellow','需手动')+seg(r,'seg-red','谨慎清理')+seg(other,'seg-blue','数据卷其他')+seg(sysOver,'seg-purple','macOS 系统卷保留');
   } else {
     bar = `<i class="used" style="width:${(used/total*100).toFixed(2)}%"></i>`;
   }
   const fmtGB = v => v>0?`约 ${v.toFixed(1)} GB`:'-';
-  const otherPill = other>0?`<span class="pill"><span class="dot blue"></span>系统及其他 <b>${fmtGB(other)}</b></span>`:'';
+  const otherPill = other>0?`<span class="pill"><span class="dot blue"></span>数据卷其他 <b>${fmtGB(other)}</b></span>`:'';
+  const sysOverPill = sysOver>0?`<span class="pill"><span class="dot purple"></span>系统卷保留 <b>${fmtGB(sysOver)}</b></span>`:'';
   let pills='';
   if(sm && sm.tier_stats){
     pills=`<div class="pills">
@@ -201,12 +210,13 @@ function renderSystem(s, sm){
       <span class="pill"><span class="dot yellow"></span>需手动 <b>${fmtGB(y)}</b></span>
       <span class="pill"><span class="dot red"></span>谨慎清理 <b>${fmtGB(r)}</b></span>
       ${otherPill}
+      ${sysOverPill}
     </div>`;
   }
   // 多盘符（Windows）：主盘用上面的分段条，其余盘紧凑列出
   const allDisks = s.disks || [];
-  const others = allDisks.filter(d => d.name !== s.disk_name);
-  const barLabel = allDisks.length > 1
+  const others = (!s.apfs_container && allDisks.length > 1) ? allDisks.filter(d => d.name !== s.disk_name) : [];
+  const barLabel = (allDisks.length > 1 && !s.apfs_container)
     ? `<div class="bar-label">系统盘 ${esc(s.disk_name||'')} · 已用部分按清理分级着色</div>` : '';
   const otherDisksBlock = others.length ? `<div class="other-disks">
       <div class="label">其他磁盘</div>
@@ -217,16 +227,42 @@ function renderSystem(s, sm){
           <div class="obar"><i style="width:${pct}%"></i></div>
           <span class="odisk-num">${esc(d.used)} / ${esc(d.total)}</span></div>`;
       }).join('')}</div>` : '';
+
+  const apfsBox = (s.apfs_container && s.apfs_container.volumes && s.apfs_container.volumes.length)
+    ? `<div class="apfs-container-box">
+        <div style="font-weight:600;margin-bottom:6px;color:var(--ink)">
+          APFS 容器 (${esc(s.apfs_container.container_ref || 'Container')}) 多卷空间动态共享池
+        </div>
+        <div>
+          物理总容量 <b>${esc(s.disk_total)}</b> · 容器总占用 <b>${esc(s.disk_used)}</b> · 动态可用 <b>${esc(s.disk_free)}</b>
+        </div>
+        <div class="apfs-vols">
+          ${s.apfs_container.volumes.map(v => `
+            <div class="apfs-vol-chip ${v.is_current ? 'current' : ''}" title="角色: ${esc((v.roles||[]).join(', '))}">
+              <span>${esc(v.name || v.device)}</span>
+              ${v.is_current ? '<span style="font-size:10px;background:#165dff;color:#fff;padding:1px 5px;border-radius:10px">当前数据盘</span>' : ''}
+              <b>${esc(v.capacity_h)}</b>
+            </div>
+          `).join('')}
+        </div>
+        <div style="margin-top:8px;font-size:11.5px;color:var(--sub);line-height:1.5">
+          💡 <b>APFS 容器机制</b>：容器内所有卷共享同一物理存储池。Preboot、系统只读快照与虚拟内存由 macOS 固件只读锁定并保留底层块，不在用户数据卷可见。
+        </div>
+       </div>`
+    : '';
+
   return `<div class="overview">
     <div class="stats">
-      <div class="stat"><div class="k">总容量</div><div class="v">${esc(s.disk_total)}</div></div>
-      <div class="stat"><div class="k">已用</div><div class="v">${esc(s.disk_used)}</div></div>
-      <div class="stat"><div class="k">可用</div><div class="v">${esc(s.disk_free)}</div></div>
+      <div class="stat"><div class="k">${s.apfs_container ? '容器总容量' : '总容量'}</div><div class="v">${esc(s.disk_total)}</div></div>
+      <div class="stat"><div class="k">${s.apfs_container ? '容器已用' : '已用'}</div><div class="v">${esc(s.disk_used)}</div></div>
+      <div class="stat"><div class="k">${s.apfs_container ? '容器可用' : '可用'}</div><div class="v">${esc(s.disk_free)}</div></div>
+      ${sysOver>0?`<div class="stat"><div class="k">系统卷保留</div><div class="v">${esc(s.system_overhead)}</div></div>`:''}
       ${s.purgeable?`<div class="stat"><div class="k">可清除(系统)</div><div class="v">${esc(s.purgeable)}</div></div>`:''}
     </div>
     ${barLabel}
     <div class="bar">${bar}</div>
     ${pills}
+    ${apfsBox}
     ${otherDisksBlock}
     <div class="sysgrid">
       <div><span>系统　</span>${esc(s.os)} (${esc(s.build)})</div>
@@ -249,15 +285,19 @@ function parseGB(str){
 
 function renderTop5(rows){
   if(!rows||!rows.length) return '';
-  const body = rows.map(r=>`<tr>
+  const body = rows.map(r=>{
+    const isCow = String(r.name).includes('APFS clone') || String(r.size).includes('apparent') || (r.note && (r.note.includes('APFS') || r.note.includes('clonefile') || r.note.includes('CoW')));
+    const cowBadge = isCow ? `<span class="cow-badge" title="APFS Copy-on-Write 机制：克隆副本与宿主共享底层存储块，删除仅释放增量修改块">CoW 块共享</span>` : '';
+    return `<tr>
     <td>${esc(r.rank)}</td>
     <td><span class="dot ${esc(r.tier)}"></span></td>
     <td class="size">${esc(cleanSize(r.size))}</td>
     <td class="type">${esc(r.type)}</td>
-    <td><b>${esc(r.name)}</b></td>
+    <td><b>${esc(r.name)}</b>${cowBadge}</td>
     <td class="path">${esc(r.path)}</td>
     <td>${esc(r.note)}</td>
-  </tr>`).join('');
+  </tr>`;
+  }).join('');
   return `<div class="sec"><h2>占用排行 Top 5</h2>
     <div class="table-scroll"><table><thead><tr><th>#</th><th>级</th><th>大小</th><th>类型</th><th>项目</th><th>路径</th><th>说明</th></tr></thead>
     <tbody>${body}</tbody></table></div></div>`;
@@ -443,10 +483,12 @@ function redActions(it){
 }
 
 function card(tier,name,size,path,inner){
+  const isCow = String(name).includes('APFS clone') || String(size).includes('apparent') || (inner && (inner.includes('clonefile') || inner.includes('Copy-on-Write') || inner.includes('CoW')));
+  const cowBadge = isCow ? `<span class="cow-badge" title="APFS Copy-on-Write 机制：克隆副本与宿主共享底层存储块，删除仅释放增量修改块">CoW 块共享</span>` : '';
   return `<div class="item ${tier}">
     <div class="item-head" onclick="this.parentNode.classList.toggle('open')">
       <span class="dot ${tier}"></span>
-      <span class="item-name">${esc(name)}</span>
+      <span class="item-name">${esc(name)}${cowBadge}</span>
       <span class="item-badge"></span>
       ${size?`<span class="item-size">${esc(cleanSize(size))}</span>`:''}
       <span class="chev">▶</span>

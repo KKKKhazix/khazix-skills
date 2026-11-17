@@ -36,9 +36,23 @@ def human(kb):
         n /= 1024
 
 
+def human_decimal(n_bytes):
+    """Byte number -> human string like '245.1 GB' (decimal, matching macOS System Settings)."""
+    if n_bytes is None:
+        return "?"
+    n = float(n_bytes)
+    for unit in ("B", "KB", "MB", "GB", "TB"):
+        if n < 1000 or unit == "TB":
+            return f"{n:.1f} {unit}" if unit not in ("B", "KB") else f"{int(n)} {unit}"
+        n /= 1000
+
+
 # ======================================================================
 # macOS
 # ======================================================================
+from concurrent.futures import ThreadPoolExecutor
+import glob
+import plistlib
 import re
 import subprocess
 
@@ -50,8 +64,57 @@ def run(cmd, timeout=180):
         return ""
 
 
-def du_children(path, min_kb=51200, limit=40, same_volume=True):
-    """Size every immediate child of `path` via du, sorted desc (macOS, Linux).
+def detect_clusters(items):
+    """Detect repetitive clone clusters (e.g. APFS clonefile bundles in temp dirs)."""
+    clusters = {}
+    for item in items:
+        name = item["name"]
+        m = re.match(r"^([a-zA-Z0-9_\-\.]+?)(?:\.[a-zA-Z0-9]{5,10})?$", name)
+        prefix = m.group(1) if m else name
+        clusters.setdefault(prefix, []).append(item)
+
+    processed = []
+    for prefix, group in clusters.items():
+        if len(group) >= 3 and ("clone" in prefix.lower() or len(group) >= 5):
+            total_kb = sum(x["size_kb"] for x in group)
+            single_kb = group[0]["size_kb"]
+            cluster_entry = {
+                "name": f"{prefix} (×{len(group)} APFS clones)",
+                "path": os.path.dirname(group[0]["path"]),
+                "size_kb": total_kb,
+                "size_h": f"{human(total_kb)} (apparent)",
+                "is_clone_cluster": True,
+                "clone_count": len(group),
+                "single_clone_size_h": human(single_kb),
+                "note": "APFS Copy-on-Write (clonefile) 集群，各克隆副本与宿主应用共享底层存储块，删除仅释放增量修改块",
+                "sample_paths": [x["path"] for x in group[:3]],
+            }
+            processed.append(cluster_entry)
+        else:
+            processed.extend(group)
+    processed.sort(key=lambda r: r["size_kb"], reverse=True)
+    return processed
+
+
+def du_single(child, timeout=45, same_volume=True):
+    if os.path.islink(child):
+        return None
+    # -x: stay on this volume, so mounts nested deeper are not counted.
+    out = run(["du", "-skx" if same_volume else "-sk", child], timeout=timeout)
+    m = re.match(r"\s*(\d+)", out)
+    if not m:
+        return None
+    kb = int(m.group(1))
+    return {
+        "name": os.path.basename(child),
+        "path": child,
+        "size_kb": kb,
+        "size_h": human(kb),
+    }
+
+
+def du_children(path, min_kb=51200, limit=40, exclude=None, same_volume=True):
+    """Size immediate children of `path` concurrently via du, sorted desc.
 
     same_volume=True skips mount points and nested mounts (macOS: another
     volume is another disk). Linux passes False: ZFS datasets and btrfs
@@ -59,38 +122,47 @@ def du_children(path, min_kb=51200, limit=40, same_volume=True):
     """
     if not os.path.isdir(path):
         return []
-    results = []
     try:
         entries = sorted(os.listdir(path))
         parent_dev = os.stat(path).st_dev
     except PermissionError:
         return [{"name": "(permission denied)", "path": path,
                  "size_kb": 0, "size_h": "?", "denied": True}]
+    ex_set = set(exclude) if exclude else set()
+    children = []
     for name in entries:
-        if name in (".", ".."):
+        if name in (".", "..") or name in ex_set:
             continue
         child = os.path.join(path, name)
         if os.path.islink(child):
             continue
-        try:
-            if same_volume and os.lstat(child).st_dev != parent_dev:
-                # A mount point (e.g. Xcode's FSKit CoreDevice/DeviceFS): its
-                # contents live on another volume, not on this disk.
-                SCAN_ERRORS.add("已跳过挂载点（属于另一个卷，不占本盘空间）：" + child)
+        if same_volume:
+            try:
+                if os.lstat(child).st_dev != parent_dev:
+                    # A mount point (e.g. Xcode's FSKit CoreDevice/DeviceFS): its
+                    # contents live on another volume, not on this disk.
+                    SCAN_ERRORS.add("已跳过挂载点（属于另一个卷，不占本盘空间）：" + child)
+                    continue
+            except OSError:
                 continue
-        except OSError:
-            continue
-        # -x: stay on this volume, so mounts nested deeper are not counted.
-        out = run(["du", "-skx" if same_volume else "-sk", child], timeout=120)
-        m = re.match(r"\s*(\d+)", out)
-        if not m:
-            continue
-        kb = int(m.group(1))
-        if kb < min_kb:
-            continue
-        results.append({"name": name, "path": child, "size_kb": kb, "size_h": human(kb)})
+        children.append(child)
+    if not children:
+        return []
+
+    workers = min(8, len(children))
+    with ThreadPoolExecutor(max_workers=workers) as executor:
+        items = list(executor.map(lambda c: du_single(c, same_volume=same_volume),
+                                  children))
+
+    results = [item for item in items if item and item["size_kb"] >= min_kb]
+    results = detect_clusters(results)
     results.sort(key=lambda r: r["size_kb"], reverse=True)
     return results[:limit]
+
+
+def du_depth1(path, min_kb=51200, limit=40, exclude=None):
+    """Size immediate children of `path` (alias to concurrent du_children)."""
+    return du_children(path, min_kb=min_kb, limit=limit, exclude=exclude)
 
 
 MAC_TARGETS = [
@@ -108,35 +180,161 @@ MAC_TARGETS = [
 MAC_DEV_CACHE_PATHS = [
     "~/Library/Caches/pip", "~/Library/Caches/uv", "~/.cache", "~/.cargo",
     "~/.npm", "~/.pnpm-store", "~/.gradle", "~/.m2",
-    "~/Library/Developer/Xcode/DerivedData", "~/Library/Developer/CoreSimulator",
+    "~/Library/Developer/Xcode/DerivedData",
+    "/Library/Developer/CoreSimulator",
+    "~/Library/Developer/CoreSimulator",
+    "/Library/Developer/CommandLineTools",
     "~/Library/Developer/Xcode/iOS DeviceSupport", "~/Library/pnpm",
-    "~/go/pkg", "~/.docker",
+    "~/go/pkg", "~/.docker", "~/.config/colima", "~/.orbstack",
 ]
 
 
 def dev_caches_macos():
-    results = []
-    for p in MAC_DEV_CACHE_PATHS:
+    def scan_one(p):
         path = os.path.expanduser(p)
         if not os.path.isdir(path):
-            continue
+            return None
         try:
             if os.stat(path).st_dev != os.stat(os.path.dirname(path.rstrip("/"))).st_dev:
                 SCAN_ERRORS.add("已跳过挂载点（属于另一个卷，不占本盘空间）：" + path)
-                continue
+                return None
         except OSError:
-            continue
+            return None
         out = run(["du", "-skx", path], timeout=180)
         m = re.match(r"\s*(\d+)", out)
         if not m:
-            continue
+            return None
         kb = int(m.group(1))
         if kb < 51200:
-            continue
-        results.append({"name": os.path.basename(path.rstrip("/")) or path,
-                        "path": path, "size_kb": kb, "size_h": human(kb)})
+            return None
+        return {"name": os.path.basename(path.rstrip("/")) or path,
+                "path": path, "size_kb": kb, "size_h": human(kb)}
+
+    with ThreadPoolExecutor(max_workers=8) as ex:
+        items = list(ex.map(scan_one, MAC_DEV_CACHE_PATHS))
+    results = [x for x in items if x]
     results.sort(key=lambda r: r["size_kb"], reverse=True)
     return results
+
+
+def apfs_container_info(target_path=HOME):
+    """Autodiscover APFS container, total capacity, free space, and all volume roles."""
+    try:
+        stat_out = run(["stat", "-f", "%Sd", target_path]).strip()
+        if not stat_out:
+            return None
+
+        plist_raw = subprocess.run(["diskutil", "apfs", "list", "-plist"],
+                                   capture_output=True, timeout=15).stdout
+        if not plist_raw:
+            return None
+
+        data = plistlib.loads(plist_raw)
+        target_container = None
+        for c in data.get("Containers", []):
+            for v in c.get("Volumes", []):
+                if v.get("DeviceIdentifier") == stat_out:
+                    target_container = c
+                    break
+            if target_container:
+                break
+
+        if not target_container:
+            return None
+
+        ceiling = target_container.get("CapacityCeiling", 0)
+        free = target_container.get("CapacityFree", 0)
+        used = ceiling - free if ceiling and free else 0
+
+        volumes = []
+        current_vol = None
+        system_overhead_bytes = 0
+
+        for v in target_container.get("Volumes", []):
+            dev = v.get("DeviceIdentifier")
+            name = v.get("Name", "")
+            roles = v.get("Roles", [])
+            cap = v.get("CapacityInUse", 0) or 0
+            is_current = (dev == stat_out)
+
+            vol_info = {
+                "name": name,
+                "device": dev,
+                "roles": roles,
+                "capacity_bytes": cap,
+                "capacity_h": human_decimal(cap),
+                "is_current": is_current,
+            }
+            volumes.append(vol_info)
+
+            if is_current:
+                current_vol = vol_info
+            else:
+                system_overhead_bytes += cap
+
+        return {
+            "container_ref": target_container.get("ContainerReference"),
+            "capacity_total_bytes": ceiling,
+            "capacity_free_bytes": free,
+            "capacity_used_bytes": used,
+            "capacity_total_h": human_decimal(ceiling),
+            "capacity_free_h": human_decimal(free),
+            "capacity_used_h": human_decimal(used),
+            "current_volume": current_vol,
+            "system_overhead_bytes": system_overhead_bytes,
+            "system_overhead_h": human_decimal(system_overhead_bytes),
+            "volumes": volumes,
+        }
+    except Exception:
+        return None
+
+
+def adaptive_home_subdirs(min_kb=204800):
+    """Adaptively drill down into heavy non-standard subdirectories in $HOME."""
+    results = []
+    # Target heavy container directories in HOME (avoiding Repos/Library which have their own scan)
+    candidates = [".local", ".config", ".codex", "Documents", "Developer"]
+    for name in candidates:
+        p = os.path.join(HOME, name)
+        if not os.path.isdir(p) or os.path.islink(p):
+            continue
+        sub_items = du_depth1(p, min_kb=min_kb, limit=15)
+        for item in sub_items:
+            results.append(item)
+            # Drill down into deeper heavy sub-containers (e.g. share, _lima, colima, etc.)
+            base_child = os.path.basename(item["path"])
+            if item["size_kb"] > 512000 and os.path.isdir(item["path"]) and base_child in ("share", "_lima", "colima"):
+                child_sub = du_depth1(item["path"], min_kb=min_kb, limit=15)
+                results.extend(child_sub)
+    results.sort(key=lambda r: r["size_kb"], reverse=True)
+    return results[:40]
+
+
+def system_storage_macos(min_kb=204800):
+    """Top-down scan of system/writable data mount children outside HOME."""
+    results = []
+    # Common locations outside HOME on macOS Data volume
+    for name in ("Developer", "Application Support", "Audio", "Frameworks"):
+        p = os.path.join("/Library", name)
+        if os.path.isdir(p):
+            results.extend(du_children(p, min_kb=min_kb, limit=10))
+
+    for p in ("/opt/homebrew", "/usr/local/texlive", "/usr/local/Homebrew",
+              "/System/Volumes/Data/System/Library/AssetsV2"):
+        if os.path.isdir(p):
+            out = run(["du", "-sk", p], timeout=25)
+            m = re.match(r"\s*(\d+)", out)
+            if m and int(m.group(1)) >= min_kb:
+                results.append({"name": os.path.basename(p), "path": p,
+                                "size_kb": int(m.group(1)), "size_h": human(int(m.group(1)))})
+
+    # Search for Chrome code-sign clone clusters in Darwin user cache temp folders
+    for p in glob.glob("/private/var/folders/*/*/*/com.google.Chrome.code_sign_clone"):
+        if os.path.isdir(p):
+            results.extend(du_children(p, min_kb=51200, limit=10))
+
+    results.sort(key=lambda r: r["size_kb"], reverse=True)
+    return results[:40]
 
 
 def system_info_macos():
@@ -149,28 +347,66 @@ def system_info_macos():
                     if arch == "arm64" else f"{arch}{' / ' + brand if brand else ''}")
     info["user"] = os.environ.get("USER", "") or run(["whoami"]).strip()
     info["home"] = HOME
-    total, used, free = "?", "?", "?"
-    try:
-        t, u, f = shutil.disk_usage("/")
-        total, used, free = human(t // 1024), human(u // 1024), human(f // 1024)
-    except Exception:
-        pass
-    info["disk_total"], info["disk_used"], info["disk_free"] = total, used, free
+
+    # Try dynamic APFS container autodiscovery
+    apfs = apfs_container_info(HOME)
+    if apfs:
+        info["disk_total"] = apfs["capacity_total_h"]
+        info["disk_used"] = apfs["capacity_used_h"]
+        info["disk_free"] = apfs["capacity_free_h"]
+        info["disk_name"] = apfs["current_volume"]["name"] if apfs.get("current_volume") else "Macintosh HD"
+        info["system_overhead"] = apfs["system_overhead_h"]
+        info["apfs_container"] = apfs
+        info["disks"] = [{"name": v["name"], "role": ",".join(v["roles"]),
+                          "total": apfs["capacity_total_h"], "used": v["capacity_h"],
+                          "free": apfs["capacity_free_h"], "is_current": v["is_current"]}
+                         for v in apfs["volumes"]]
+    else:
+        # Fallback to shutil.disk_usage
+        total, used, free = "?", "?", "?"
+        try:
+            t, u, f = shutil.disk_usage("/")
+            total, used, free = human(t // 1024), human(u // 1024), human(f // 1024)
+        except Exception:
+            pass
+        info["disk_total"], info["disk_used"], info["disk_free"] = total, used, free
+        info["disk_name"] = "Macintosh HD"
+        info["disks"] = [{"name": "Macintosh HD", "total": total, "used": used, "free": free}]
+
     dinfo = run(["diskutil", "info", "/"])
     fs = re.search(r"File System Personality:\s*(.+)", dinfo)
     info["filesystem"] = fs.group(1).strip() if fs else "APFS"
     pm = re.search(r"Purgeable Space:\s*([\d.,]+ \w+)", dinfo)
     info["purgeable"] = pm.group(1).strip() if pm else ""
-    info["disk_name"] = "Macintosh HD"
-    info["disks"] = [{"name": "Macintosh HD", "total": total, "used": used, "free": free}]
     return info
 
 
 def scan_macos():
     system = system_info_macos()
+    tasks = {
+        "home": lambda: du_children(HOME, min_kb=102400),
+        "library": lambda: du_children(os.path.join(HOME, "Library"), min_kb=51200,
+                                      exclude={"Caches", "Containers", "Group Containers", "Application Support"}),
+        "caches": lambda: du_children(os.path.join(HOME, "Library/Caches"), min_kb=51200),
+        "containers": lambda: du_children(os.path.join(HOME, "Library/Containers"), min_kb=51200),
+        "group_containers": lambda: du_children(os.path.join(HOME, "Library/Group Containers"), min_kb=51200),
+        "app_support": lambda: du_children(os.path.join(HOME, "Library/Application Support"), min_kb=51200),
+        "applications": lambda: du_children("/Applications", min_kb=102400),
+        "downloads": lambda: du_children(os.path.join(HOME, "Downloads"), min_kb=51200),
+        "dev_caches": dev_caches_macos,
+        "home_subdirs": lambda: adaptive_home_subdirs(min_kb=204800),
+        "system_storage": lambda: system_storage_macos(min_kb=204800),
+    }
+
     groups = {}
-    for key, path, floor in MAC_TARGETS:
-        groups[key] = dev_caches_macos() if key == "dev_caches" else du_children(path, min_kb=floor)
+    with ThreadPoolExecutor(max_workers=5) as ex:
+        task_futures = {k: ex.submit(fn) for k, fn in tasks.items()}
+        for k, fut in task_futures.items():
+            try:
+                groups[k] = fut.result()
+            except Exception:
+                groups[k] = []
+
     return system, groups
 
 

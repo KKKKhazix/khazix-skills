@@ -13,6 +13,8 @@ Schema (all sections optional except system):
   "system": scan.py 输出的 system 对象原样照抄，不删字段：
             {os, build, arch, user, home, filesystem,
              disk_total, disk_used, disk_free, purgeable,
+             system_overhead,
+             apfs_container: {container_ref, capacity_total_h, capacity_used_h, capacity_free_h, system_overhead_h, volumes: [...]},
              disk_name, disks:[{name,total,used,free}]},
   "top5": [{rank, tier(green|yellow|red), size, type, name, path, note}],
   "green":  [{name, path, size_estimate, kill_processes:[], trash_paths:[...], clear_contents?, commands:[{label,cmd}]}],
