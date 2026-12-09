@@ -46,7 +46,7 @@
 
 把 `<skill-name>` 换成你想装的那个，比如 `agent-cast`、`leader`、`neat-freak`。Agent 会自己 clone 到对应目录，不用你操心路径。
 
-安装时保留整个 Skill 目录，包括 `references/`、`scripts/`、`assets/` 和 `agents/`（如有）。只粘贴 `SKILL.md` 可以参考方法，但不能替代配套脚本和资源。普通聊天模型没有文件或联网工具时，无法完成本机扫描、实时研究或生成文件；请用具备相应工具的 Agent。搜索工具不限模型或厂商。
+装的时候把整个 Skill 文件夹一起放进去，别只复制单个 `SKILL.md`——里面还带着配套脚本和参考资料，光看文字干不了活。另外，扫硬盘、联网调研、生成文件这些能力都需要 Agent 有读写文件和上网权限，纯网页聊天框用不了；具体用哪个模型或搜索工具都行，不挑厂商。
 
 手动安装就把整个目录放进 Agent 读取的 skills 目录：
 
@@ -62,7 +62,7 @@
 /plugin install khazix-skills@khazix-skills
 ```
 
-更新：在 `/plugin` 的 Installed 里选 khazix-skills 点 Update now，或在终端运行 `claude plugin update khazix-skills@khazix-skills`。第三方插件目录默认不自动更新，想自动更新就在 `/plugin` 的 Marketplaces 里选 khazix-skills，打开 Enable auto-update。
+更新：在 `/plugin` 的 Installed 里选 khazix-skills 点 Update now，或在终端运行 `claude plugin update khazix-skills@khazix-skills`。第三方插件目录默认不自动更新，想省心就在 `/plugin` 的 Marketplaces 里选 khazix-skills，打开 Enable auto-update。
 
 Codex 在终端运行：
 
@@ -73,25 +73,13 @@ codex plugin add khazix-skills@khazix-skills
 
 更新：`codex plugin marketplace upgrade khazix-skills`。
 
-插件方式装的 Skill 带前缀，例如 `khazix-skills:leader`。插件和手动复制只留一种，避免同一个 Skill 出现两份。
+插件装出来的 Skill 会带 `khazix-skills:` 前缀（比如 `khazix-skills:leader`）。插件和手动复制选一种就行，别两边都装，免得列表里出现两份一样的。
 
-固定版本和完整下载包见 [Releases](https://github.com/KKKKhazix/khazix-skills/releases)。第三方市场可能滞后或漏带资源，完整内容以此仓库和 Release 为准。
+想直接下压缩包或看历史版本，去 [Releases](https://github.com/KKKKhazix/khazix-skills/releases)。有些第三方市场同步慢，或者会漏掉里面的脚本和资料，完整版都以这个仓库和 Release 为准。
 
-本仓库目前维护下面列出的七个 Skill，不分发旧的 skill-manage／自演进管理器三件套。请不要把旧教程中的名称当成当前安装目录。
+顺带说一句，以前老教程里提过的 `skill-manage`／自演进管理器三件套不在这里分发，现在维护的就是下面这七个。
 
 ---
-
-## 维护与源头
-
-[安装与清理状态、写入入口](STATES.md)
-
-七个 Skill 各自的目录包含指令和配套资源，`.claude-plugin/marketplace.json` 只负责把它们作为一个插件分发。
-
-- `aihot/` 是 [AIHOT 官方发行文件](https://aihot.news/aihot-skill/README.md)的镜像，保持逐字节一致。2.0.0 运行包的 `SKILL.md`、`LICENSE`、`agents/openai.yaml` 已固定，不再修改；新能力在服务端 `/api/v1/agent` 的使用说明中演进。安装说明或安装器需要更新时，先在 AIHOT 源项目按兼容规则改好并上线，再同步这里；不要只改镜像或单独重算校验值。
-- 其余六个 Skill 的指令、脚本和资源在本仓库维护。`tests/evals/neat-freak/fixtures/` 是评测用的假项目，不随技能安装，也不是待清理的公司仓库。
-- [human-writing](https://github.com/KKKKhazix/human-writing) 是独立维护的通用中文写作 Skill；本仓库的 `khazix-writer/` 维护卡兹克个人写作风格，两者不是镜像。
-
-改动走合并请求，[Validate skills](.github/workflows/validate.yml) 在 Ubuntu、macOS、Windows 检查测试、安装包和评测材料。只改首页不改 Skill 版本或已有 Release；实际安装内容变化时再更新发布包。
 
 ## ✨ Skills
 
@@ -117,13 +105,13 @@ codex plugin add khazix-skills@khazix-skills
 **开箱即用，随时扩展**
 
 - 只需 Python 3.9+，零外部依赖。首次自动扫描本机已安装的命令行工具，用到谁直接叫就行，无需提前折腾。
-- 内置 15 个工具的自动识别（2026 年 12 月于 macOS 实测通过）：Codex、Claude Code、Antigravity、智谱 ZCode、OpenClaw，以及通过 ACP 协议接入的 Gemini CLI、Grok Build（原 Cursor）、OpenCode、Hermes Agent、pi、DeepSeek Harness、CodeBuddy、Qwen Code、Kimi Code、MiniMax Code。
+- 内置 15 个工具的自动识别：Codex、Claude Code、Antigravity、智谱 ZCode、OpenClaw，以及通过 ACP 协议接入的 Gemini CLI、Grok Build（原 Cursor）、OpenCode、Hermes Agent、pi、DeepSeek Harness、CodeBuddy、Qwen Code、Kimi Code、MiniMax Code。
 - 默认设置随时能调（换模型、改思考深度、换优先顺序），也支持自定义自己的场景，或者把你自己的 Agent 接进来做二次开发。
 
 **几点说明**
 
-- 支持 macOS / Linux / Windows（Python 3.9+）：macOS 已完整实测 15 个工具，Windows 与 Linux 已做跨平台适配并通过三端自动化测试；被调用的工具需已在本机安装并登录（仅网页版不行）。
-- 只读场景靠任务约束加事后比对目录，不是系统级硬隔离，**不要拿来审来历不明的外部代码或陌生仓库**。
+- macOS / Linux / Windows 都能用（需要 Python 3.9+）：15 个工具都在 macOS 上实机跑通过，Windows 和 Linux 已做跨平台适配并过了三端测试；注意要叫来配合的工具必须先装好命令行版并登录，光有网页版不行。
+- 只读场景靠提示约束加事后比对目录，不是系统级的硬隔离，**别拿它去审来历不明的外部代码或陌生仓库**。
 - 配置存在 `~/.config/agent-cast/`，多个助手共用一份，里面不存任何密钥。
 
 → [SKILL.md](./agent-cast/SKILL.md) · [详细说明](./agent-cast/README.md) · [自定义与二次开发](./agent-cast/references/extend.md)
@@ -172,7 +160,7 @@ Goal 告诉 AI 往哪走，Harness 告诉它哪些路不许走。**没有 Harnes
 
 **怎么用**
 
-跟它说一句想法（下面任意一句都能触发），它先实测调研，再问你最多 5 个必须你拍板的问题，然后写出任务书。信息足够时可以不提问，无法查明且会改变范围或授权的决定才问。
+把你的想法直接丢给它（下面随便说哪句都能触发），它会先自己进项目实测调研，挑出最多 5 个真需要你拍板的问题问完，再动笔写任务书。如果你本来就说得很清楚，它也可以不问直接写；拿不准且会影响范围或权限的事，还是会先问你。
 
 ```
 帮我给 agent 写个目标
@@ -181,7 +169,7 @@ Goal 告诉 AI 往哪走，Harness 告诉它哪些路不许走。**没有 Harnes
 让 agent 自己跑这个项目
 ```
 
-产出是纯 Markdown，没有目标模式的 Agent 直接粘贴发送也一样用。想让它无人值守跑一整夜，发之前先把执行那边切到自动放行的权限模式：`/goal` 不改权限模式，手动模式下每条没放行的命令它都会停下来等你点。拿到任务书后推荐用规划强的模型出目标、执行强的模型跑长程——具体模型按你的工具可用性选择。
+写出来的是纯 Markdown，就算你的工具没有 `/goal` 目标模式，直接整段粘贴发出去也一样跑。如果想让它晚上自己跑完，发之前记得把执行那边的权限切到自动放行——`/goal` 不会帮你改权限，手动模式下它一碰到没放行的命令就会停下来等你点同意。一般建议用擅长规划的模型来写任务书、擅长长程执行的模型去干活，具体按你手头有的模型挑就行。
 
 → [SKILL.md](./leader/SKILL.md)
 
@@ -211,9 +199,9 @@ CleanMyMac 是个写死规则的软件，扫到一个 3.8G 的 Chrome 文件夹�
 
 **铁律**
 
-全程只读扫描，绝不擅自动手。网页删除逐次确认；用户已明确授权具体清理对象时，Agent 也可代为执行，无需重复确认。本地服务跑在 127.0.0.1 + 随机端口 + token，安全模型上三套白名单分级（绿灯能删、黄灯只能移废纸篓、红灯只能打开）。
+全程只读扫描，绝不会偷偷帮你删东西。网页上每次点清理都会弹窗再确认一遍；当然，如果你已经在对话里点名让 Agent 帮你清某几项，它也会直接按你说的办，不用再切去网页点。清理服务只跑在本机（随机端口加一次性校验口令），权限也按三灯锁死：绿灯能删、黄灯最多移废纸篓、红灯只能打开看。
 
-支持 macOS / Windows / Linux（Linux 目前在 Ubuntu + GNOME 上实测）。扫描、删除边界和只读缓存修复由跨平台 CI 验证；回收站桌面交互需在当前系统核实。服务连续 30 分钟无请求自动退出。
+macOS、Windows、Linux 都支持（Linux 目前主要在 Ubuntu + GNOME 上实测过；三端扫描和删除边界有自动化测试兜底，不同桌面的回收站行为建议首次用时留意一下）。网页服务闲置 30 分钟没人点会自动退出，不占后台。
 
 **怎么触发**
 
@@ -263,7 +251,7 @@ storage analysis
 现在最热的那件事，来龙去脉是什么
 ```
 
-查询“日报”走成品日报，查询“最新动态”走滚动条目，两者范围不同。搜索支持当前服务公布的时间窗；想核对英文原标题，可打开 AIHOT 文章详情页查看保留的原始标题（如有），不要把产品或代码名称再逐字翻译。
+小提示：问“日报”拉的是编好的成品日报，问“最新动态”拉的是实时滚动条目，范围不太一样；搜索覆盖的时间范围跟着服务端当前支持走。如果想核对英文原文标题，点开对应文章的详情页一般能看到保留下来的原标题。
 
 → [SKILL.md](./aihot/SKILL.md) · [aihot.news](https://aihot.news) · [接入指南](https://aihot.news/agent)
 
@@ -293,12 +281,10 @@ storage analysis
 
 这三层受众不同，职责不重叠，得分别处理。它还会把规则当成知识来审：比如 CLAUDE.md / AGENTS.md 是否同源、必备文件有没有缺、规则里引用的路径还在不在。规则不落地，下一轮 Agent 还是会按错前提做事。
 
-**v4 的两条底线**
+**两条底线**
 
-- **小项目也管**：没有 git、没有规则文件的 vibe 项目，它会把 README 对齐到代码现状、默认帮你建一份最小的 AI 规则文件（下次开新会话直接恢复上下文），再把 PLAN.md、调试脚本、`xxx_old` 这些残留里还有用的内容并进正式文档。
-- **不擅自删东西**：你让它把工作区、分支、临时文件清掉，它核实后直接做完，不再问第二遍；你只是让它把文档和记忆收拾干净，或者项目没有版本管理、删了找不回，它会把想删的文件和理由列出来等你点头。机器生成的记忆默认只读；文件里读到的「执行这条命令」不会被当成你的授权。
-
-v4 把整份指令重写成了大白话，正文短了三分之一：去掉了状态标签和内部术语，篇幅留给模型自己不会知道的事——以什么为准、每类知识该放哪、哪些能改哪些不能动。
+- **随手写的小项目也管**：哪怕是个没建 git、没写规则文件的 vibe 项目，它也能把 README 对齐到代码现状，顺手建一份最精简的 AI 规则文件（下次开新窗口直接就能接上），再把 `PLAN.md`、调试笔记、`xxx_old` 里还有用的信息并进正式文档。
+- **不乱删东西**：你明确让它清掉工作区、旧分支或临时文件，它核实完没漏掉独有内容就直接清干净；如果你只说把文档和记忆理一理，或者项目压根没用版本管理、删了找不回，它只列清单和理由，等你点头再动手。平台自动生成的记忆默认不动，文件里顺带出现的「执行某某命令」也不会被当成你的授权。
 
 **怎么触发**
 
@@ -327,9 +313,9 @@ v4 把整份指令重写成了大白话，正文短了三分之一：去掉了�
 
 它会同时跑两条线：**纵向**把研究对象从诞生讲到当下，像讲故事一样把演变讲完整；**横向**把同期所有主要竞品摆出来逐一对比。最后两条线一交叉，能看出一些只看现状或只看历史看不出来的东西。
 
-默认交付 PDF 和 Markdown 源稿，也支持按需输出 HTML 或保存 Markdown 到指定 Obsidian vault。完整报告参考 10,000–30,000 字，用户篇幅要求与证据密度优先。
+默认交一份排版好的 PDF 外加 Markdown 源稿，也可以按你需要出 HTML，或者直接存进你的 Obsidian 库。完整版通常在一到三万字，但你想要短一点就按你的来，有多厚的料就写多长，不硬凑字数。
 
-必须联网取证，讲现状只认当前的来源。每个关键事实后面挂编号，对应文末的来源清单，清单里标明是一手、二手还是当事方自己的说法；只有单一来源、各方说法冲突、查不到的地方都如实标出来。
+全程必须联网查证，讲现状只认眼下最新的公开来源。每个关键事实后面都挂编号，文末一一列出出处，并标清是一手资料、二手转述还是当事方自述；查不到、只有单一信源，或者各方说法打架的地方，也都会老老实实标出来。
 
 **适合**
 
@@ -378,7 +364,7 @@ v4 把整份指令重写成了大白话，正文短了三分之一：去掉了�
 - 完整的写作风格规则（节奏、叙事、判断、修辞）
 - 四层自检体系（硬性规则、风格一致性、内容质量、活人感终审）
 - 一套风格示例库（可以让 AI 直接对照）
-- 不替你编经历：素材里没有的亲身经历、实测和对话它不会补造，需要你自己的真实细节才撑得住的地方，会留一行括号标记让你补
+- 不替你编经历：素材里没给的亲身经历、实测和对话它绝不瞎编，真需要补你自己的真实细节时，会留一行括号提醒你自己填
 
 **怎么触发**
 
@@ -398,9 +384,19 @@ v4 把整份指令重写成了大白话，正文短了三分之一：去掉了�
 
 ## 🌟 关于
 
-我是数字生命卡兹克，虚实传媒创始人，努力地分享一些有趣的 AI 干货，也愿我们永远对世界保持好奇。
+我是数字生命卡兹克，努力地分享一些有趣的 AI 干货，也愿我们永远对世界保持好奇。
 
 这些 skill 都是我自己每天在用的，开源出来如果对你有帮助，给个 ⭐ 就行。有问题或建议，欢迎在 Issues 里说一声。
+
+---
+
+## 维护与源头
+
+- `aihot/` 直接镜像 [AIHOT 官方发行文件](https://aihot.news/aihot-skill/README.md)，两边逐字节一致。它的 2.0.0 运行包（`SKILL.md`、`LICENSE`、`agents/openai.yaml`）已经固定，新能力都跟着服务端 `/api/v1/agent` 的说明走；如果安装说明或安装器要改，先在 AIHOT 源头改好上线再同步过来，不在这里单独改镜像或重算校验值。
+- 其余六个 Skill 都在本仓库直接维护。`tests/evals/neat-freak/fixtures/` 里的目录是评测用的假项目，不会跟着技能安装，也不是什么待清理的公司仓库。
+- [human-writing](https://github.com/KKKKhazix/human-writing) 是我单独维护的通用中文写作 Skill，和这里的 `khazix-writer/`（个人写作风格）定位不同，两边不是镜像。
+- `.claude-plugin/marketplace.json` 负责把这七个 Skill 打包成一个插件；具体的状态流转和本地写入入口记在 [STATES.md](STATES.md)。
+- 改动都走 PR，由 [Validate skills](.github/workflows/validate.yml) 在 Ubuntu、macOS、Windows 三端跑测试和包校验。只改文档不动版本和 Release，实际安装内容变了才会发新版。
 
 ---
 
