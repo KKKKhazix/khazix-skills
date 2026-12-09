@@ -13,12 +13,13 @@ import tempfile
 import unittest
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parent.parent
+REPO_ROOT = Path(__file__).resolve().parents[1]
+ROOT = REPO_ROOT / "agent-cast"
 CAST_PY = ROOT / "cast.py"
 sys.path.insert(0, str(ROOT))
 import cast  # noqa: E402
-sys.path.insert(0, str(ROOT / "tests"))
-import lint_skill  # noqa: E402
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import lint_agent_cast as lint_skill  # noqa: E402
 
 
 FAKE_CLAUDE_SCRIPT = r"""#!/usr/bin/env python3

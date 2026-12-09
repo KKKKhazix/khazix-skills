@@ -2,7 +2,7 @@
 """Zero-dependency static linter, AST undefined-name checker, and schema verifier for agent-cast.
 
 Usage:
-  python3 tests/lint_skill.py
+  python3 tests/lint_agent_cast.py
 """
 from __future__ import annotations
 
@@ -12,7 +12,8 @@ import re
 import sys
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parent.parent
+REPO_ROOT = Path(__file__).resolve().parents[1]
+ROOT = REPO_ROOT / "agent-cast"
 sys.path.insert(0, str(ROOT))
 import cast  # noqa: E402
 
@@ -141,7 +142,7 @@ def _check_scope_undefined(
 def check_undefined_names(py_path: Path, errors: list[str]) -> None:
     source = py_path.read_text(encoding="utf-8")
     tree = ast.parse(source, filename=str(py_path))
-    rel = str(py_path.relative_to(ROOT))
+    rel = str(py_path.relative_to(REPO_ROOT))
     top_vis = BUILTIN_NAMES | _collect_bound_names(tree)
     for stmt in tree.body:
         _check_scope_undefined(stmt, top_vis, rel, errors)
@@ -179,10 +180,11 @@ def check_cast_ast(errors: list[str]) -> None:
         if not re.search(rf"\bcast\.py\s+{re.escape(cmd)}\b", doc):
             errors.append(f"cast.py docstring missing CLI usage for command `{cmd}`")
 
-    # 5. Undefined-name check across cast.py and tests/*.py (prevents dead-branch NameError)
+    # 5. Undefined-name check across cast.py and agent-cast test/lint scripts (prevents dead-branch NameError)
     check_undefined_names(src_path, errors)
-    for test_py in sorted((ROOT / "tests").glob("*.py")):
-        check_undefined_names(test_py, errors)
+    for test_py in (REPO_ROOT / "tests" / "test_agent_cast.py", Path(__file__).resolve()):
+        if test_py.is_file():
+            check_undefined_names(test_py, errors)
 
     # 6. Guard against bare `test --me` without value in runtime guidance
     if re.search(r"test\s+--me(?![ \t]+\S)", source):
@@ -253,7 +255,7 @@ def check_markdown_files(errors: list[str]) -> None:
         if not meta.get("description"):
             errors.append("SKILL.md frontmatter `description` must be non-empty")
 
-    if not (ROOT / "LICENSE").is_file():
+    if not (REPO_ROOT / "LICENSE").is_file():
         errors.append("LICENSE missing")
 
     readme = ROOT / "README.md"
