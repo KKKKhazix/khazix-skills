@@ -37,6 +37,21 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 HERE = os.path.dirname(os.path.abspath(__file__))
 TEMPLATE = os.path.join(HERE, "..", "assets", "report_template.html")
 HOME = os.path.realpath(os.path.expanduser("~"))
+
+
+def df_free_kb(path):
+    """Free KB on the volume containing `path`, per df (each block counted once).
+
+    du adds up logical sizes and can overstate APFS clone clusters / hardlinks;
+    df before/after an operation is the physical truth of what was freed.
+    """
+    try:
+        out = subprocess.run(["df", "-k", path], capture_output=True, text=True,
+                              timeout=15).stdout
+        lines = [l for l in out.strip().splitlines()[1:] if l.strip()]
+        return int(lines[-1].split()[3])
+    except Exception:
+        return None
 TOKEN = secrets.token_urlsafe(24)
 LAST_ACTIVITY = time.monotonic()
 
@@ -330,6 +345,10 @@ class Handler(BaseHTTPRequestHandler):
         except (ValueError, OSError) as e:
             self._send(403, json.dumps({"ok": False, "error": str(e)}))
             return
+        # Physical free-space delta: df counts each block once, so this is the
+        # real recovery, not the du-based estimate. Trash does not free space
+        # until the Trash is emptied, so trash batches measure ~0.
+        free_before = df_free_kb(resolved[0]) if mode in ("rm", "trash") else None
         done = []
         for p, rp in zip(paths, resolved):
             try:
@@ -351,7 +370,12 @@ class Handler(BaseHTTPRequestHandler):
             except Exception as e:
                 self._send(500, json.dumps({"ok": False, "error": str(e), "done": done}))
                 return
-        self._send(200, json.dumps({"ok": True, "done": done}))
+        payload = {"ok": True, "done": done}
+        if free_before is not None:
+            free_after = df_free_kb(resolved[0])
+            if free_after is not None:
+                payload["measured_freed_kb"] = free_after - free_before
+        self._send(200, json.dumps(payload))
 
 
 def main():

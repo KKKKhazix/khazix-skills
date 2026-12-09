@@ -190,7 +190,8 @@ MAC_TARGETS = [
 ]
 
 MAC_DEV_CACHE_PATHS = [
-    "~/Library/Caches/pip", "~/Library/Caches/uv", "~/.cache", "~/.cargo",
+    "~/Library/Caches/pip", "~/.cache",
+    "~/.cargo",
     "~/.npm", "~/.pnpm-store", "~/.gradle", "~/.m2",
     "~/Library/Developer/Xcode/DerivedData",
     "/Library/Developer/CoreSimulator",
@@ -322,6 +323,44 @@ def adaptive_home_subdirs(min_kb=204800):
     return results[:40]
 
 
+def darwin_user_dirs():
+    """Locate this user's per-user temp/cache roots (…/<hash>/{T,C,X}) on macOS."""
+    temp = ""
+    try:
+        temp = os.confstr("DARWIN_USER_TEMP_DIR")
+    except (AttributeError, ValueError, OSError):
+        pass
+    temp = (temp or os.environ.get("TMPDIR") or "").rstrip("/")
+    user_dir = os.path.dirname(temp)
+    if not user_dir:
+        return []
+    out = []
+    for sub in ("T", "C", "X"):
+        d = os.path.join(user_dir, sub)
+        if os.path.isdir(d):
+            out.append((sub, d))
+    return out
+
+
+def var_folders_macos(min_kb=51200, dirs=None):
+    """Scan the per-user Darwin temp/cache roots (T/C/X) under /private/var/folders.
+
+    X holds app code-sign clone bundles (Chrome/Electron, CoW-shared with the
+    host app; du_children's cluster detection badges them); T holds regenerable
+    temp dumps from build tools and automation scripts, some owned by live
+    processes — the reference doc tells the caller to flag that caution.
+    """
+    results = []
+    for label, d in (dirs if dirs is not None else darwin_user_dirs()):
+        for it in du_children(d, min_kb=min_kb, limit=15):
+            it["name"] = f"{label}/{it['name']}"
+            if label == "T" and not it.get("is_clone_cluster"):
+                it["note"] = "系统临时区，可能有运行中的进程正在使用，删前先确认归属"
+            results.append(it)
+    results.sort(key=lambda r: r["size_kb"], reverse=True)
+    return results[:40]
+
+
 def system_storage_macos(min_kb=204800):
     """Top-down scan of system/writable data mount children outside HOME."""
     results = []
@@ -408,6 +447,7 @@ def scan_macos():
         "dev_caches": dev_caches_macos,
         "home_subdirs": lambda: adaptive_home_subdirs(min_kb=204800),
         "system_storage": lambda: system_storage_macos(min_kb=204800),
+        "var_folders": lambda: var_folders_macos(min_kb=51200),
     }
 
     groups = {}

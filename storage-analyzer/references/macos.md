@@ -17,6 +17,7 @@ macOS 现代文件系统为 APFS（Apple File System）。分析磁盘占用时�
 2. **APFS Copy-on-Write (CoW) 与 `clonefile()` 克隆体表象**：
    - APFS 支持亚秒级零拷贝克隆（`clonefile`）。克隆出的文件或 bundle 拥有完整独立的目录树和 inode，但底层物理 extents 完全共享同一批存储块。
    - **典型现象（Chrome 代码签名克隆）**：Chrome 或 Electron 应用在更新及执行代码签名验证时，会在 `/private/var/folders/.../X/com.google.Chrome.code_sign_clone/` 产生数十个克隆副本。
+   - **根因与复发**：Chrome 正常优雅退出时会自行清理这些克隆；用 SIGKILL 结束 Chrome 的自动化会话（Selenium/Playwright 等自动化浏览器）会跳过清理，克隆就此滞留。它们随每次启动重新积累，属正常表象不是持续增长——修复方向是让自动化优雅退出，或定期清理该目录；长期建议里可提“让自动化会话用优雅退出代替 SIGKILL”。
    - **`du` 统计的逻辑膨胀陷阱**：标准 Unix `du` 是按逻辑文件大小累加遍历的，无法识别跨目录的 APFS CoW 块共享。30 个 2.1 GB 的 Chrome 克隆包在 `du` 视角下看似占用了 60+ GB，但实际物理磁盘上只占一份应用本体加上极少量的修改差分块。
    - **报告处置规则**：`scan.py` 会自动聚合带有 `clone` 或大量重复前缀的目录聚类为 `(apparent)` 并打上 `CoW 块共享` 徽标。在给出预估释放空间时，**绝不可**直接将克隆副本的逻辑总和作为可释放空间宣称，应明确向用户说明其为 CoW 块共享，实际释放仅为增量差分。
 
@@ -33,6 +34,11 @@ macOS 现代文件系统为 APFS（Apple File System）。分析磁盘占用时�
 | `/opt/homebrew` 或 `/usr/local/Homebrew` | Homebrew 包管理器根目录 | 🟡/🔴 | 谨慎删除，优先用 `brew cleanup --prune=all` |
 | `~/.local/share/*` | 现代 CLI/开发工具数据（AI 本地模型、搜索索引、虚拟机等） | 🟡 | `scan.py` 会自适应下钻该目录 |
 | `~/.config/colima`、`~/.orbstack` | 容器虚拟机磁盘（Lima/Colima/OrbStack qcow2 镜像） | 🟡 | 随容器运行膨胀，清退无用容器可收缩 |
+| `/private/var/folders/<xx>/<hash>/X` | 应用临时克隆区（Chrome code-sign 克隆等，`scan.py` 的 `var_folders` 组） | 🟢（克隆集群） | CoW 块共享，删的是表象不是实体；删前确认没有应用正在启动 |
+| `/private/var/folders/<xx>/<hash>/T` | 本机用户临时区（构建工具与自动化脚本的 dbt/pytest 转储等，`var_folders` 组） | 🟡 | 可能有运行中的进程正在使用，删前用 `lsof`/进程 cwd 确认归属 |
+| `~/.local/share/ticket-review/runs` | ticket-review 评审运行包；`inputs/repo.extras` 是目标仓库的整份快照（单次可达 4~11 GB），报告本身只有几 KB | 🟢(超过保留期的)/🟡(近期) | 保留 report.md 与 trace，按保留期只清 `inputs/repo.extras`；这是重度自动化机器上最典型的真实空间增长源 |
+| `~/.treehouse/<repo>-<hash>` | treehouse 任务工作树，多为未登记的孤儿 | 🟡 | 绝不进绿灯；先 `treehouse status` 看注册状态，再查活跃进程 cwd（lsof/pgrep），`git status` 干净后用 `treehouse destroy` 或核对无进程后删除 |
+| `~/.no-mistakes/{repos,worktrees,eval,evidence}` | 验证流水线状态与历史证据 | 🟡 | 优先走工具自身清理入口，不动 state.sqlite |
 | `~/Library/Containers/<UUID 或 bundleid>` | 沙盒应用数据（聊天记录、离线视频、设置） | 🟡 | 多为用户数据 |
 | `~/Library/Application Support/*` | 应用数据（Chrome Profile、Claude VM、飞书） | 🟡 | 用户日常数据 |
 | `~/Downloads` 里的 .dmg/.pkg | 安装包残留 | 🟢 | 安装后可安全移废纸篓 |

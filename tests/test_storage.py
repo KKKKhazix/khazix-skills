@@ -111,6 +111,41 @@ class StorageTests(unittest.TestCase):
         try: self.assertEqual(scan.dir_size_bytes(str(self.cache)),5)
         finally: junction.rmdir()
 
+    def test_var_folders_scan_with_clone_cluster(self):
+        root = self.home / 'vf'
+        for sub in ('T', 'X'):
+            (root / sub).mkdir(parents=True)
+        (root / 'T' / 'automation-dump').mkdir()
+        (root / 'T' / 'automation-dump' / 'f.bin').write_text('x' * 20480)
+        for suffix in ('Ab12Cd', 'Ef34Gh', 'Ij56Kl'):
+            d = root / 'X' / ('appclone.' + suffix)
+            d.mkdir()
+            (d / 'bundle.bin').write_text('y' * 2048)
+        results = scan.var_folders_macos(min_kb=1, dirs=[
+            ('T', str(root / 'T')), ('X', str(root / 'X'))])
+        self.assertTrue(any(r['name'].startswith('T/') for r in results))
+        self.assertTrue(any(r['name'].startswith('T/automation-dump') and
+                            '临时区' in r.get('note', '') for r in results))
+        clusters = [r for r in results if r.get('is_clone_cluster')]
+        self.assertEqual(len(clusters), 1)
+        self.assertIn('×3', clusters[0]['name'])
+        self.assertTrue(clusters[0]['name'].startswith('X/'))
+    def test_delete_response_includes_measured_freed(self):
+        target = self.home / 'measured-cache'
+        target.mkdir()
+        (target / 'f.bin').write_text('x' * 1024)
+        server.RM_ALLOW.add(str(target))
+        calls = {'n': 0}
+        def fake_df(path):
+            calls['n'] += 1
+            return 1_000_000 + (50_000 if calls['n'] > 1 else 0)
+        with patch.object(server, 'df_free_kb', fake_df):
+            code, body = self.delete([target])
+        self.assertEqual(code, 200)
+        self.assertEqual(json.loads(body)['measured_freed_kb'], 50000)
+        self.assertFalse(target.exists())
+
+
 class DuChildrenTests(unittest.TestCase):
     def test_mount_points_skipped_only_on_same_volume_scans(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -200,5 +235,6 @@ class LinuxDiskTests(unittest.TestCase):
         s = self.system(['df: unrecognized option'])
         self.assertEqual((s['disk_name'], s['disks']), ('/', []))
         self.assertNotEqual(s['disk_total'], '?')
+
 
 if __name__ == '__main__': unittest.main()
