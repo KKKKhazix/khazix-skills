@@ -18,6 +18,10 @@
 
 可选分析身份由 `.aihot-actor-id` 与 `.aihot-actor-disabled` 表达：有身份、主动退出、未生成/无身份。主动退出优先于旧 ID；显式 `--actor` 才重新加入；多个旧目录身份冲突时不任意挑一个。它不是登录凭据，身份失败不能改变包是否安装成功。`tests/test_installer.py` 验证旧目录迁移后 Claude 入口仍指向唯一共享安装。镜像同步历史见 `1e6adab` 与 #74。
 
+## agent-cast 本地设置与运行状态
+
+`agent-cast/cast.py` 在用户级目录 `~/.config/agent-cast/`（可用 `AGENT_CAST_CONFIG` 覆盖）读写两份状态文件：`config.json` 存本机扫描到的成员启动命令、试跑/使用结果与场景偏好（不存密钥，密钥只通过用户自管的 `--env-file` 路径引用）；`state.json` 存会话轮数与失败冷却时间。两者统一通过 `.cast.lock` 文件锁加临时文件原子替换写入，避免多路并发调用互相覆盖。被派出的子进程带 `AGENT_CAST_ACTIVE=1` 防递归嵌套；只读场景通过前后目录快照核对文件是否被动，但不提供系统级硬隔离。
+
 ## 没有持久业务状态的部分
 
 `leader`、`khazix-writer`、`neat-freak`、`hv-analysis` 的主体是指令和一次性校验/生成程序；`neat-freak/evals/fixtures` 是假的评测项目。它们没有后台任务、数据库、商务或意见生命周期，不把流程文字或测试变量伪算为线上状态机。另一个仓库 `human-writing` 同样是静态 Skill 与文本校验工具，不受本仓库状态影响。

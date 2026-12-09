@@ -7,7 +7,7 @@
 #### 我自己每天在用的一些 AI Skill，都开源在这里
 
 [![License](https://img.shields.io/badge/License-MIT-3B82F6?style=for-the-badge)](./LICENSE)
-[![Skills](https://img.shields.io/badge/Skills-6-10B981?style=for-the-badge)](#-skills)
+[![Skills](https://img.shields.io/badge/Skills-7-10B981?style=for-the-badge)](#-skills)
 [![AgentSkills](https://img.shields.io/badge/AgentSkills-Standard-8B5CF6?style=for-the-badge)](https://agentskills.io)
 
 ![Claude Code](https://img.shields.io/badge/Claude_Code-Skill-D97706?style=flat-square&logo=anthropic&logoColor=white)
@@ -26,6 +26,7 @@
 
 | 名字 | 一句话 | 讲解 |
 |---|---|---|
+| 🎭 [**agent-cast（多模型协作）**](#-agent-cast多模型协作) | 让你正在用的 AI 助手，需要时去找电脑上装的另一家 AI 一起出方案、看方案、派活、审改动 | [详细说明](./agent-cast/README.md) |
 | 🧭 [**leader（领导）**](#-leader领导) | 帮你把一句模糊的想法定义成一个清晰的**目标**，让 AI 拿着自己跑几个小时到完成 | — |
 | 💽 [**storage-analyzer（清理垃圾）**](#-storage-analyzer清理垃圾) | 一句话扫描 Mac / Windows / Linux 整机磁盘，三色分级给清理决策，网页上一键移废纸篓 | [公众号文章](https://mp.weixin.qq.com/s/NyOMIlOD986OC4SI9vmxlA) |
 | 🔥 [**aihot（AI HOT 资讯查询）**](#-aihotai-hot-资讯查询) | 让 Agent 用一句话拿到 aihot.news 每天的 AI HOT 日报和全部 AI 动态，无需 API Key | [aihot.news](https://aihot.news) |
@@ -43,7 +44,7 @@
 帮我安装这个 skill：https://github.com/KKKKhazix/khazix-skills/tree/main/<skill-name>
 ```
 
-把 `<skill-name>` 换成你想装的那个，比如 `neat-freak`、`hv-analysis`、`khazix-writer`。Agent 会自己 clone 到对应目录，不用你操心路径。
+把 `<skill-name>` 换成你想装的那个，比如 `agent-cast`、`leader`、`neat-freak`。Agent 会自己 clone 到对应目录，不用你操心路径。
 
 安装时保留整个 Skill 目录，包括 `references/`、`scripts/`、`assets/` 和 `agents/`（如有）。只粘贴 `SKILL.md` 可以参考方法，但不能替代配套脚本和资源。普通聊天模型没有文件或联网工具时，无法完成本机扫描、实时研究或生成文件；请用具备相应工具的 Agent。搜索工具不限模型或厂商。
 
@@ -54,7 +55,7 @@
 | Claude Code | `~/.claude/skills/<skill-name>/` | `.claude/skills/<skill-name>/` |
 | Codex、Gemini CLI、GitHub Copilot 等 | `~/.agents/skills/<skill-name>/` | `.agents/skills/<skill-name>/` |
 
-也可以把全部六个 Skill 当成一个插件装，以后跟着版本更新。Claude Code 里输入：
+也可以把全部七个 Skill 当成一个插件装，以后跟着版本更新。Claude Code 里输入：
 
 ```text
 /plugin marketplace add KKKKhazix/khazix-skills
@@ -76,7 +77,7 @@ codex plugin add khazix-skills@khazix-skills
 
 固定版本和完整下载包见 [Releases](https://github.com/KKKKhazix/khazix-skills/releases)。第三方市场可能滞后或漏带资源，完整内容以此仓库和 Release 为准。
 
-本仓库目前维护下面列出的六个 Skill，不分发旧的 skill-manage／自演进管理器三件套。请不要把旧教程中的名称当成当前安装目录。
+本仓库目前维护下面列出的七个 Skill，不分发旧的 skill-manage／自演进管理器三件套。请不要把旧教程中的名称当成当前安装目录。
 
 ---
 
@@ -84,10 +85,10 @@ codex plugin add khazix-skills@khazix-skills
 
 [安装与清理状态、写入入口](STATES.md)
 
-六个 Skill 各自的目录包含指令和配套资源，`.claude-plugin/marketplace.json` 只负责把它们作为一个插件分发。
+七个 Skill 各自的目录包含指令和配套资源，`.claude-plugin/marketplace.json` 只负责把它们作为一个插件分发。
 
 - `aihot/` 是 [AIHOT 官方发行文件](https://aihot.news/aihot-skill/README.md)的镜像，保持逐字节一致。2.0.0 运行包的 `SKILL.md`、`LICENSE`、`agents/openai.yaml` 已固定，不再修改；新能力在服务端 `/api/v1/agent` 的使用说明中演进。安装说明或安装器需要更新时，先在 AIHOT 源项目按兼容规则改好并上线，再同步这里；不要只改镜像或单独重算校验值。
-- 其余五个 Skill 的指令、脚本和资源在本仓库维护。`neat-freak/evals/fixtures/` 是评测用的假项目，不是待清理的公司仓库。
+- 其余六个 Skill 的指令、脚本和资源在本仓库维护。`neat-freak/evals/fixtures/` 是评测用的假项目，不是待清理的公司仓库。
 - [human-writing](https://github.com/KKKKhazix/human-writing) 是独立维护的通用中文写作 Skill；本仓库的 `khazix-writer/` 维护卡兹克个人写作风格，两者不是镜像。
 
 改动走合并请求，[Validate skills](.github/workflows/validate.yml) 在 Ubuntu、macOS、Windows 检查测试、安装包和评测材料。只改首页不改 Skill 版本或已有 Release；实际安装内容变化时再更新发布包。
@@ -95,6 +96,40 @@ codex plugin add khazix-skills@khazix-skills
 ## ✨ Skills
 
 <a id="-skills"></a>
+
+<table>
+<tr><td>
+
+### 🎭 agent-cast（多模型协作）
+
+> *"别让一家模型自己写、自己审、自己拍板。把另一家叫过来挑毛病，主意还是你手上的助手拿。"*
+
+让你正在用的 AI 助手，需要时去找你电脑上装的另一家 AI 帮忙：一起独立出方案、当顾问挑毛病、分一块独立目录给它做、或者审完改动再交差。你只管开口，找谁、怎么交代、回来怎么核实，全由手上的主助手办妥。
+
+**你可以这样说**
+
+- “这个方案也让 Gemini 出一份”：它不看手上的方案，自己另写一份；你的助手对照核实后合出一份给你
+- “请 GPT 看看我的方案”：它当顾问核对事实、指出风险、说说换它会怎么做
+- “这块派给 GPT 做”：主助手另备一份独立副本给它做，不碰当前文件，验收没问题再合回来
+- “让 GPT 审一下刚才的改动”：自动附上未提交改动和新建文件，按高、中、低列出问题，主助手逐条回代码核实后再处理
+- “问问 Gemini 怎么看”：卡壳或拿不准时听听另一家的想法；点两家就两家同时看、互不干扰
+
+**开箱即用，按需直用**
+
+- 只需 Python 3.9+，零外部依赖。首次不到 1 秒扫描本机已装的助手（不花任何额度），用到哪家直接开始，不打扰电脑里其他没用到的助手；想全测一遍说一声就行。
+- 内置 15 家助手自动识别（2026 年 12 月 macOS 实测通过）：Codex、Claude Code、Antigravity、智谱 ZCode、OpenClaw，以及走通用 ACP 协议的 Gemini CLI、Grok Build（原 Cursor）、OpenCode、Hermes Agent、pi、DeepSeek Harness、CodeBuddy、Qwen Code、Kimi Code、MiniMax Code；没登记的也能一句话手动接进来，只装了一家也能另开全新对话自查。
+- 仅在 macOS 完整实测过，Linux 基本可用但未完整实测，Windows 暂未支持；需要被调用的那一家已在本机安装并登录（仅网页版不行）。
+
+**边界与提醒**
+
+- 拿主意的始终是你手上的助手；别家意见都当线索逐条回代码核实。
+- 只读场景靠任务交代加事后比对目录，不是系统层面的硬隔离，**不要拿来审来历不明的外部代码或陌生仓库**。
+- 设置存在 `~/.config/agent-cast/`，几家助手共用一份，里面不存任何密钥。
+
+→ [SKILL.md](./agent-cast/SKILL.md) · [详细说明](./agent-cast/README.md) · [扩展与自定场景](./agent-cast/references/extend.md)
+
+</td></tr>
+</table>
 
 <table>
 <tr><td>

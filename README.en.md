@@ -7,7 +7,7 @@
 #### A few AI skills I actually use every day, open-sourced as-is
 
 [![License](https://img.shields.io/badge/License-MIT-3B82F6?style=for-the-badge)](./LICENSE)
-[![Skills](https://img.shields.io/badge/Skills-6-10B981?style=for-the-badge)](#-skills)
+[![Skills](https://img.shields.io/badge/Skills-7-10B981?style=for-the-badge)](#-skills)
 [![AgentSkills](https://img.shields.io/badge/AgentSkills-Standard-8B5CF6?style=for-the-badge)](https://agentskills.io)
 
 ![Claude Code](https://img.shields.io/badge/Claude_Code-Skill-D97706?style=flat-square&logo=anthropic&logoColor=white)
@@ -26,6 +26,7 @@ Every skill here is a structured instruction set that agents load directly. Foll
 
 | Name | One-liner | Article |
 |---|---|---|
+| 🎭 [**agent-cast**](#-agent-cast) | Lets your active AI coding agent call another local AI agent to draft independent plans, review diffs, or take delegated work | [Guide (Chinese)](./agent-cast/README.md) |
 | 🧭 [**leader**](#-leader) | Turns a vague idea into a clearly defined **goal** an agent can run for hours, on its own, to completion | — |
 | 💽 [**storage-analyzer**](#-storage-analyzer) | One sentence to scan your whole Mac / Windows / Linux drive — three-tier cleanup plan, one-click trash from the browser | [Article (Chinese)](https://mp.weixin.qq.com/s/NyOMIlOD986OC4SI9vmxlA) |
 | 🔥 [**aihot**](#-aihot-ai-hot-news-query) | Lets your agent pull AI HOT's daily report and all AI news from aihot.news with one Chinese sentence — no API key | [aihot.news](https://aihot.news) |
@@ -43,7 +44,7 @@ In any agent that supports Agent Skills (Claude Code, Codex…), just say:
 Install this skill: https://github.com/KKKKhazix/khazix-skills/tree/main/<skill-name>
 ```
 
-Replace `<skill-name>` with the one you want — e.g. `neat-freak`, `hv-analysis`, `khazix-writer`. The agent will clone it into the right directory for you.
+Replace `<skill-name>` with the one you want — e.g. `agent-cast`, `leader`, `neat-freak`. The agent will clone it into the right directory for you.
 
 Install the entire skill directory, including references, scripts, assets and agents metadata when present. Pasting SKILL.md alone provides instructions but cannot replace supporting files or host tools. A chat model without filesystem, browsing or execution tools cannot scan a computer or produce researched files.
 
@@ -54,7 +55,7 @@ To install by hand, put the whole directory where your agent reads skills:
 | Claude Code | `~/.claude/skills/<skill-name>/` | `.claude/skills/<skill-name>/` |
 | Codex, Gemini CLI, GitHub Copilot and others | `~/.agents/skills/<skill-name>/` | `.agents/skills/<skill-name>/` |
 
-You can also install all six skills as one plugin that follows releases. In Claude Code:
+You can also install all seven skills as one plugin that follows releases. In Claude Code:
 
 ```text
 /plugin marketplace add KKKKhazix/khazix-skills
@@ -74,7 +75,7 @@ To update: `codex plugin marketplace upgrade khazix-skills`.
 
 Plugin-installed skills are prefixed, e.g. `khazix-skills:leader`. Keep either the plugin or a manual copy, not both, so each skill appears once.
 
-Complete versioned downloads: [Releases](https://github.com/KKKKhazix/khazix-skills/releases). Third-party catalogs may lag or omit resources. This repository maintains the six listed skills; the former skill-manage / self-evolution manager trio is not distributed here.
+Complete versioned downloads: [Releases](https://github.com/KKKKhazix/khazix-skills/releases). Third-party catalogs may lag or omit resources. This repository maintains the seven listed skills; the former skill-manage / self-evolution manager trio is not distributed here.
 
 ---
 
@@ -82,10 +83,10 @@ Complete versioned downloads: [Releases](https://github.com/KKKKhazix/khazix-ski
 
 [Install and cleanup states, and what writes them](STATES.md)
 
-Each of the six skill directories owns its instructions and supporting resources. `.claude-plugin/marketplace.json` distributes them as one plugin.
+Each of the seven skill directories owns its instructions and supporting resources. `.claude-plugin/marketplace.json` distributes them as one plugin.
 
 - `aihot/` mirrors the [official AIHOT distribution](https://aihot.news/aihot-skill/README.md) byte for byte. The 2.0.0 runtime package (`SKILL.md`, `LICENSE`, `agents/openai.yaml`) is frozen; new capabilities evolve in the server-side `/api/v1/agent` guide. Update installation documentation or the installer in the AIHOT source under its compatibility rules, deploy, then sync here. Do not patch the mirror or regenerate checksums independently.
-- The other five skills are maintained here. `neat-freak/evals/fixtures/` contains test projects, not company repositories awaiting cleanup.
+- The other six skills are maintained here. `neat-freak/evals/fixtures/` contains test projects, not company repositories awaiting cleanup.
 - [human-writing](https://github.com/KKKKhazix/human-writing) is a separately maintained general Chinese writing skill. `khazix-writer/` captures Khazix's personal writing style; neither is a mirror of the other.
 
 Submit changes through pull requests. [Validate skills](.github/workflows/validate.yml) checks tests, package contents and evaluation fixtures on Ubuntu, macOS and Windows. README-only changes do not change skill versions or existing releases; update release packages when installed content changes.
@@ -93,6 +94,36 @@ Submit changes through pull requests. [Validate skills](.github/workflows/valida
 ## ✨ Skills
 
 <a id="-skills"></a>
+
+<table>
+<tr><td>
+
+### 🎭 agent-cast
+
+> *"Don't let one model write, review, and sign off on its own work. Bring in a second local agent to challenge it while your lead agent keeps the final call."*
+
+Lets whichever AI coding agent you're using call another CLI/ACP agent installed on your machine — to draft an independent plan, critique your proposal, review your diff, take a scoped piece of work in a clean copy, or weigh in on a tricky question. Your lead agent stays in charge and verifies every claim against the real codebase.
+
+> ℹ️ Built-in prompts, scenes, and CLI output are in Chinese.
+
+**Five built-in scenes**
+
+- **Independent plan (`plan`)**: the second agent drafts a plan without seeing yours; your lead agent verifies both against the code and merges them
+- **Plan review (`check`)**: acts as an advisor to verify factual claims, flag risks, and suggest alternatives (max 2 rounds)
+- **Delegated work (`work`)**: refuses dirty git trees so the guest works in a clean isolated copy and never commits; your lead verifies and integrates
+- **Diff review (`review`)**: automatically attaches uncommitted changes and newly created untracked files, ranks issues High/Medium/Low, max 2 rounds
+- **Quick ask (`ask`)**: open-ended second opinion; naming two agents runs both independently in parallel
+
+**Zero dependencies, on-demand onboarding**
+
+- Requires Python 3.9+ with zero third-party packages. First run scans installed local CLIs in under a second (zero quota spent) and runs whichever agent you ask for on demand.
+- Built-in auto-discovery for 15 agents (tested on macOS, Dec 2026): Codex, Claude Code, Antigravity, ZCode, OpenClaw, plus ACP agents Gemini CLI, Grok Build, OpenCode, Hermes Agent, pi (`pi-acp`), DeepSeek Harness, CodeBuddy, Qwen Code, Kimi Code, and MiniMax Code. Custom CLIs and custom scenes are supported.
+- Tested on macOS; Linux should generally work (untested); Windows is not supported yet. Read-only scenes rely on prompt boundaries plus post-run directory checks rather than a hard OS sandbox — do not run it on untrusted third-party repositories.
+
+→ [SKILL.md](./agent-cast/SKILL.md) · [Full guide (Chinese)](./agent-cast/README.md) · [Extending](./agent-cast/references/extend.md)
+
+</td></tr>
+</table>
 
 <table>
 <tr><td>
