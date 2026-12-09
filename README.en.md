@@ -114,10 +114,11 @@ Lets whichever AI coding agent you're using call another CLI/ACP agent installed
 - **Diff review (`review`)**: automatically attaches uncommitted changes and newly created untracked files, ranks issues High/Medium/Low, max 2 rounds
 - **Quick ask (`ask`)**: open-ended second opinion; naming two agents runs both independently in parallel
 
-**Zero dependencies, on-demand onboarding**
+**Zero dependencies, easy to customize**
 
-- Requires Python 3.9+ with zero third-party packages. First run scans installed local CLIs in under a second (zero quota spent) and runs whichever agent you ask for on demand.
-- Built-in auto-discovery for 15 agents (tested on macOS, Dec 2026): Codex, Claude Code, Antigravity, ZCode, OpenClaw, plus ACP agents Gemini CLI, Grok Build, OpenCode, Hermes Agent, pi (`pi-acp`), DeepSeek Harness, CodeBuddy, Qwen Code, Kimi Code, and MiniMax Code. Custom CLIs and custom scenes are supported.
+- Requires Python 3.9+ with zero third-party packages. First run auto-discovers installed local CLIs in under a second so you can call whichever one you need right away.
+- Built-in auto-discovery for 15 agents (tested on macOS, Dec 2026): Codex, Claude Code, Antigravity, ZCode, OpenClaw, plus ACP agents Gemini CLI, Grok Build, OpenCode, Hermes Agent, pi (`pi-acp`), DeepSeek Harness, CodeBuddy, Qwen Code, Kimi Code, and MiniMax Code.
+- Easy to customize defaults (preferred agents, models, reasoning depth), define your own scenes, or plug in your own custom/ACP agent.
 - Tested on macOS; Linux should generally work (untested); Windows is not supported yet. Read-only scenes rely on prompt boundaries plus post-run directory checks rather than a hard OS sandbox — do not run it on untrusted third-party repositories.
 
 → [SKILL.md](./agent-cast/SKILL.md) · [Full guide (Chinese)](./agent-cast/README.md) · [Extending](./agent-cast/references/extend.md)

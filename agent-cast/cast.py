@@ -1,23 +1,23 @@
 #!/usr/bin/env python3
-"""把一件事交给本机另一家 AI 编程助手，等它答回来。
+"""调用本机安装的其他 AI 编程助手协作，等待它返回结果。
 
-  cast.py setup                               找出这台电脑上装了哪几家
-  cast.py test [成员...] [--me <成员>]         试跑：能不能答、能不能干活；然后给出引导
-  cast.py show [--me <成员>]                   引导：该对用户说什么、每个场景找谁、用什么模型
-  cast.py reset                               清掉设置和运行记录，从头再来
+  cast.py setup                               扫描这台电脑上装了哪些 AI 助手
+  cast.py test [成员...] [--me <成员>]         试跑：检查能不能回答、能不能改文件，并给出引导
+  cast.py show [--me <成员>]                   查看可用助手、默认场景安排和引导要点
+  cast.py reset                               清空配置和运行记录，重新开始
   cast.py set <场景> [--first <成员>] [--order a,b,c] [--for <成员> [--model M] [--effort E]]
-  cast.py models <成员>                        这一家能选哪些模型和深度
-  cast.py member <名字> <接入方式> <启动命令...>  手动加一个成员（接入方式：codex | claude | agy | zcode | openclaw | acp）
+  cast.py models <成员>                        查看这个成员可选的模型和思考深度
+  cast.py member <名字> <接入方式> <启动命令...>  手动添加一个成员（接入方式：codex | claude | agy | zcode | openclaw | acp）
           [--model M] [--effort E] [--env-file F]（启动命令自带同名参数时，前面加 -- 隔开）
   cast.py run <场景> <目录> <任务，或写着任务的文件> [--to <成员>] [--me <成员>] [--resume <会话 ID>]
           [--diff <基线|HEAD>] [--model M] [--effort E] [--allow-dirty] [--force]
 
-run 先打印对方的最终回答，再打印拿到回答后怎么处理，最后一行是会话 ID；进度写进日志文件，文件名在标准错误里。
-退出码：0 办完；1 调用写错了，或被护栏拦下（目录不干净、轮数用完）；2 没拿到回答，或这一家刚失败过、没通过试跑；
-3 办完后发现护栏被碰了（先看它动了什么，再决定回答能不能用）；4 还没设置；5 在被派出去的助手里调用。
+run 先打印对方的最终回答，再打印后续处理提示，最后一行是会话 ID；进度写进日志文件，路径输出到标准错误。
+退出码：0 完成；1 调用参数有误，或被护栏拦下（目录不干净、轮数用完）；2 没拿到回答，或该成员刚失败过、未通过测试；
+3 执行完发现护栏被触发（先看它改了什么，再决定结果能不能用）；4 还没初始化；5 在被派出的子助手里调用。
 
-场景是一个带设置的小文件（scenes/*.md，自己加的放 ~/.config/agent-cast/scenes/）。成员是一条启动命令，不是一个模型：
-同一个程序可以用 --env-file 接别家的模型，设置里不存任何密钥。
+场景是带配置的 Markdown 文件（scenes/*.md，自定义的放 ~/.config/agent-cast/scenes/）。成员是一条启动命令，不是固定模型：
+同一个命令行工具可以通过 --env-file 接入其他模型，配置文件里不存任何密钥。
 """
 from __future__ import annotations
 
@@ -354,9 +354,9 @@ def load(required: bool = True) -> Config:
             raise Fail(f"配置文件损坏（{path}）：{err}", 1)
     if required:
         raise Fail(
-            f"还没设置过（{path} 不存在）。请先跑 setup 扫描本机已装的助手（不到 1 秒、不花额度）；"
-            "若用户带着具体任务来，不用全量试跑，跑完 setup 后直接按需派给要用的那一家（首次派给别家前简单说明内容会发给对方）；"
-            "若用户是来了解或设置，跑完 setup 后直接跑 show，用自己的口气转述【讲给用户听】，等用户想全测时再跑 test。",
+            f"还没初始化（{path} 不存在）。请先跑 setup 扫描本机已安装的助手（不到 1 秒）；"
+            "如果用户带着具体任务来，跑完 setup 后直接按需调用即可；"
+            "如果用户刚装好或来了解怎么用，跑完 setup 后跑 show，按【讲给用户听】的要点自然聊给用户听。",
             4,
         )
     return {"members": {}, "tested": {}, "scenes": {}}
@@ -1204,7 +1204,7 @@ def call_acp(
                 opened = request("session/load", {**where, "sessionId": resume})
                 state.update(mute=False, parts=[""])
             else:
-                raise Fail("这一家不支持接着上次的对话，重新派一次并把上一轮的结论写进任务里", 1)
+                raise Fail("这个工具不支持接着上次的对话继续，请重新派一次并把上一轮结论写进任务里", 1)
             session = resume
         else:
             opened = request("session/new", where)
@@ -1234,7 +1234,7 @@ def call_acp(
             )
             if len(hit) != 1:
                 raise Fail(
-                    f"{label}“{value}”对不上，这一家可选：{'、'.join(str(c.get('value')) for c in have) or '（它没给出清单）'}",
+                    f"{label}“{value}”对不上，可选值：{'、'.join(str(c.get('value')) for c in have) or '（它没给出清单）'}",
                     1,
                 )
             if option:
@@ -1255,7 +1255,7 @@ def call_acp(
             elif member.get("firm") or effort in info["effort"]:
                 pick("effort", "推理深度", effort)
             else:
-                log.write(f"[深度] 这一家没有 {effort} 这一档，按它自己的默认跑\n")
+                log.write(f"[深度] 该工具没有 {effort} 这一档，按它的默认配置运行\n")
         problems: list[str] = []
         finished = request("session/prompt", {"sessionId": session, "prompt": [{"type": "text", "text": prompt}]})
         if finished.get("stopReason") not in (None, "end_turn"):
@@ -1424,10 +1424,20 @@ def setup(args: list[str]) -> None:
         print(f"另外，这些程序看名字像是支持 ACP，没有自动加进来：{'、'.join(maybe)}。想用就用 `cast.py member` 手动添加。")
     me_hint = "（列表里没标出“你自己”，调用 show/run 时请加上 --me <你自己的成员名>）" if me is None else ""
     print(
-        "下一步（无需停下来问用户，也无需先全量试跑）："
-        "若用户带着具体事来，直接跑 show 选场景并按需派给要用的那一家（首次派给别家前简单提醒内容会发给对方）；"
-        f"若用户是来了解/设置，直接跑 show，用自己的口气转述【讲给用户听】{me_hint}。只有用户想一次全测一遍或排查某一家时再跑 test。"
+        "下一步（不用停下来问用户，也不用提前全部测试）："
+        "如果用户带着具体任务来，直接跑 show 选场景并按需调用；"
+        f"如果用户刚装好或来了解怎么用，直接跑 show，按【讲给用户听】的要点自然聊给用户听{me_hint}。"
+        "只有用户明确想测试或排查某个工具时再跑 test。"
     )
+
+
+def _summarize_members(names: list[str], short: dict[str, str]) -> str:
+    if len(names) <= 5:
+        return "、".join(short[n] for n in names)
+    head = "、".join(short[n] for n in names[:3])
+    rest = names[3:]
+    sample = "、".join(short[n] for n in rest[:3])
+    return f"{head}，另外还有 {sample} 等 {len(rest)} 个（共 {len(names)} 个）"
 
 
 def show(args: list[str]) -> None:
@@ -1442,7 +1452,6 @@ def show(args: list[str]) -> None:
     scenes = [scene_of(name) for name in scene_names()]
     orders = {scene["id"]: [n for n in order_of(config, scene) if n != me] or order_of(config, scene) for scene in scenes}
     others = [n for n in config["members"] if n != me]
-    untested = [n for n in others if n not in config["tested"]]
     failed = [n for n in others if n in config["tested"] and not config["tested"][n].get("answers")]
     read_only = [
         n for n in others if n in config["tested"] and config["tested"][n].get("answers") and config["tested"][n].get("writes") is False
@@ -1450,43 +1459,41 @@ def show(args: list[str]) -> None:
     ready = [n for n in others if n not in failed and n not in read_only]
     usable_others = ready + read_only
 
-    print("【讲给用户听】下面这段照着说就行，用你自己的口气，别念命令。")
+    print("【讲给用户听】用平时聊天的语气自然说给用户听，别照念模板、也别念命令，重点讲清楚下面几件事：")
     if usable_others:
-        print(f"我看了一下这台电脑，可以找这几家帮忙：{'、'.join(short[n] for n in usable_others)}。")
+        print(f"我扫了一下这台电脑，现在可以直接叫来配合的有：{_summarize_members(usable_others, short)}。")
     elif failed:
         print(
-            f"这台电脑上还装了{'、'.join(short[n] for n in failed)}，但这次没试通；"
-            f"目前先由{short.get(me or '', '我自己')}另开一段全新的对话顶上，修好后随时能用。"
+            f"这台电脑上还装了 {'、'.join(short[n] for n in failed)}，但刚才测试没跑通；"
+            f"修好之前，先用 {short.get(me or '', '我自己')} 另开一段新对话来互相检查，修好后随时就能用。"
         )
     else:
         print(
-            f"这台电脑上只有{short.get(me or '', '我自己')}这一家：我会另开一段全新的对话让它再看一遍，照样能发现我看不到的问题。再装一家别的，会更独立。"
+            f"目前这台电脑上只装了 {short.get(me or '', '我自己')}，我可以另开一段全新对话换个视角再帮你看一遍；之后装上其他 AI 命令行工具，就能直接跨模型配合。"
         )
-    if untested:
-        print("这些里还没用过的不用提前全测，用到哪家直接就开始；如果你想现在一次全测一遍（会花几十秒和一点点各家额度），告诉我一声就行。")
     if read_only:
-        print(f"{'、'.join(short[n] for n in read_only)} 可以看方案、审改动、回答问题，但暂时写不了文件，派活会跳过它。")
+        print(f"{'、'.join(short[n] for n in read_only)} 可以一起出方案、看方案、审改动，但暂时改不了文件，派活时会自动跳过。")
     if failed:
-        fallback_note = "它的事由别家顶上" if usable_others else "修好后重测即可启用"
         if len(failed) > 3:
             sample = "、".join(short[n] for n in failed[:3])
-            print(f"另外还有 {len(failed)} 家（如 {sample} 等）这次没试通，先不找它们，{fallback_note}；想用哪家随时登录再测就行。（具体原因见下面成员那几行。）")
+            print(f"另外有 {len(failed)} 个（比如 {sample}）上次测试没跑通，暂时会跳过，修好或登录后随时能用。（具体原因见下面成员列表。）")
         else:
-            print(f"{'、'.join(short[n] for n in failed)}这次没试通，先不找它，{fallback_note}。（照实说原话原因和怎么修，别一律说成没登录，见下面成员那几行。）")
-    print("以后你可以这样说（不点名时，默认找每句话里写的那一家）：")
+            print(f"{'、'.join(short[n] for n in failed)} 上次测试没跑通，暂时会跳过。（照实告诉用户下面列表里的原话原因和修法，别一律说成没登录。）")
+    print("平时想让别的模型配合，直接开口就行：")
     for scene in scenes:
         if scene["say"] and orders[scene["id"]]:
-            print(f"- “{scene['say'].format(who=short[orders[scene['id']][0]])}”：{scene['gist']}。")
-    print("点名找谁我就找谁，点两家就两家同时找；想换人、换模型，或者想让它快一点、仔细一点，说一声我就记住。")
-    print("两点提醒：每找一次都会扣那一家账号的额度，一般要等几分钟；任务和它看到的文件会发给那一家，不要拿它来审来历不明的外部代码。")
+            print(f"- “{scene['say'].format(who=short[orders[scene['id']][0]])}”：{scene['gist']}")
+    print("点名找谁、或者同时叫两个模型一起看都行；没点名就按上面的默认安排来。")
+    print("默认设置随时都能调，比如换默认模型、改思考深度，也可以按自己的习惯自定义新场景。如果你有自己写的或惯用的 Agent，也很方便接进来做二次开发。")
+    print("玩得开心！")
 
     print("\n【给你自己看的】")
     if me is None:
-        print("- 提醒：还没自动认出你是哪一家，调用 show/run 时请带上 --me <你自己的成员名>，免得把活派给自己。")
+        print("- 提醒：还没自动认出你是哪个成员，调用 show/run 时请加上 --me <你自己的成员名>，免得调到自己。")
     for name, m in config["members"].items():
         t = config["tested"].get(name)
         state_str = (
-            "还没用过（按需直用，不需提前试跑）"
+            "还没用过（直接用就行，不用提前测试）"
             if not t
             else "实测通过"
             if t.get("answers") and t.get("writes") is True
@@ -1511,10 +1518,10 @@ def show(args: list[str]) -> None:
         if scene["task"]:
             print(f"  对方看不到你这段对话，任务里要讲清这几样：{'、'.join(scene['task'])}。")
         print(scene_line(config, scene, me))
-    print("- 用户点了两家：同一个任务各派一次、同时跑（各带 --to <成员>），两份都回来再对照核实；派活要给每家一个单独的目录。")
-    print("- 改安排：以后先找某一家 set <场景> --first 成员；只留某几家 set <场景> --order 成员1,成员2；某一家在某个场景用哪个模型、想多深 set <场景> --for <成员> --model M --effort E；写 default 恢复默认。")
+    print("- 用户同时点两个模型：同一个任务各派一次、并行运行（各带 --to <成员>），两份都回来再对照核实；派活要给每个模型单独的目录。")
+    print("- 改安排：以后优先找某个成员 set <场景> --first 成员；只保留指定成员 set <场景> --order 成员1,成员2；指定模型和深度 set <场景> --for <成员> --model M --effort E；写 default 恢复默认。")
     print("- 用户说“这次”“这一回”，只管这一次：run 时加 --to <成员> --model M --effort E，不会记下来。说“以后”才用 set。")
-    print("- 看某一家能选哪些模型和深度：models <成员>")
+    print("- 看某个成员能选哪些模型和深度：models <成员>")
 
 
 def scene_line(config: Config, scene: SceneSpec, me: Optional[str] = None) -> str:
@@ -1542,7 +1549,7 @@ def set_scene(args: list[str]) -> None:
     if len(args) != 1 or not extra:
         raise Fail(
             "用法：set <场景> [--first 成员] [--order 成员1,成员2] [--for <成员> [--model M] [--effort E]]。"
-            "--first 把这一家排到最前、其余照旧；--order 只留写到的这几家；写 default 恢复默认。",
+            "--first 把这个成员排到最前、其余照旧；--order 只保留写到的成员；写 default 恢复默认。",
             1,
         )
     if "for" in extra and not ("model" in extra or "effort" in extra):
@@ -1587,7 +1594,7 @@ def set_scene(args: list[str]) -> None:
             config["scenes"].pop(scene["id"], None)
         save(config)
     me = detect_me(config)
-    suffix = "（已自动跳过你自己那一家）" if me else "（你自己那一家，派的时候会跳过）"
+    suffix = "（已自动跳过你自己）" if me else "（调动时会自动跳过你自己）"
     print(f"记住了。场景 {scene['id']}「{scene['name']}」现在是{suffix}：")
     print(scene_line(config, scene, me))
 
@@ -1612,7 +1619,7 @@ def models(args: list[str]) -> None:
     member = config["members"][args[0]]
     program = newest(member["cmd"][0]) or member["cmd"][0]
     if member["kind"] == "agy":
-        print("这一家的模型名自带深度（结尾的 low、medium、high、xhigh）：")
+        print("这个工具的模型名自带思考深度（结尾的 low、medium、high、xhigh）：")
         try:
             subprocess.run([program, "models"], env=environment(member), timeout=60)
         except FileNotFoundError:
@@ -1631,7 +1638,7 @@ def models(args: list[str]) -> None:
         for kind, label in (("model", "模型"), ("effort", "深度"), ("mode", "模式")):
             print(f"{label}：{'、'.join(map(str, info[kind])) or '它没给出可选项，只能用它自己的默认'}")
     else:
-        print("这一家没法列出来。模型照它自己的叫法填，深度一般是 low、medium、high、xhigh；填错了第一次调用就会报。")
+        print("这个工具无法自动列出模型，模型名照它自己的叫法填，深度一般是 low、medium、high、xhigh；填错了第一次调用就会报。")
     print("提示：若用户只说“最强/更快”，把可选列表与官方定位推荐给用户确认，不要自行猜测型号。")
 
 
@@ -1775,7 +1782,7 @@ def run(args: list[str]) -> None:
     if name not in config["members"]:
         raise Fail(f"没有 {name} 这个成员，现有：{'、'.join(config['members'])}", 1)
     if name == me:
-        say("能用的只有你自己这一家：它会在一段全新的对话里做，没有换一家那么独立")
+        say("目前可用的只有你自己：它会另开一段全新对话来做，独立性不如换一个模型")
 
     fallbacks = [n for n in order if n != name and n != me]
     if name not in config["tested"]:
@@ -1885,7 +1892,7 @@ def run(args: list[str]) -> None:
         else:
             say(f"追问或复核请用 --resume {name}:{got['session']}（无需再加 --to）")
     else:
-        print("[这一家没给会话 ID，追问要重新派]")
+        print("[该工具没返回会话 ID，追问需要重新发起]")
 
     problems = list(got["problems"])
     if head_after != head_before:
