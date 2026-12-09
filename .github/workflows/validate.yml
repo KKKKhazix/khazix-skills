@@ -23,3 +23,5 @@ jobs:
       - run: python -B neat-freak/evals/validate.py
       - if: runner.os != 'Windows'
         run: bash -n aihot/install.sh && bash -n neat-freak/scripts/audit-inventory.sh
+      - if: runner.os != 'Windows'
+        run: python -B agent-cast/tests/lint_skill.py && python -B -m unittest discover -s agent-cast/tests -v

@@ -1,6 +1,6 @@
 # 给维护这个仓库的 Agent
 
-这个仓库发布六个 Skill，用户经插件市场、Release 或直接复制目录安装。先读 README 的「维护与源头」和 [STATES.md](STATES.md)。
+这个仓库发布七个 Skill，用户经插件市场、Release 或直接复制目录安装。先读 README 的「维护与源头」和 [STATES.md](STATES.md)。
 
 ## 改动和发版
 

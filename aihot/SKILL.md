@@ -23,7 +23,7 @@ metadata:
    | 现在最热的事件 | `https://aihot.news/api/v1/agent/hot` |
    | AIHOT 日报 | `https://aihot.news/api/v1/agent/daily` |
 
-2. 用 curl 请求（Windows 用 `curl.exe`；没有命令行时，用你的联网读取工具打开同一地址）：
+2. 用 curl 请求，一定带 `--compressed`：不开压缩会收到 406（Windows 用 `curl.exe`；没有命令行，或 curl 用不了 `--compressed` 时，用你的联网读取工具打开同一地址）：
 
    ```bash
    curl -sSL --compressed --max-time 20 -A "aihot-skill/2.0.0 (+https://aihot.news/aihot-skill/)" "https://aihot.news/api/v1/agent/latest"
