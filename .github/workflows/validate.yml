@@ -20,7 +20,7 @@ jobs:
       - run: python -m pip install markdown==3.11.2 PyYAML==6.0.3
       - run: python -B -m unittest discover -s tests -v
       - run: python -B scripts/validate-package.py
-      - run: python -B neat-freak/evals/validate.py
+      - run: python -B tests/evals/neat-freak/validate.py
       - if: runner.os != 'Windows'
         run: bash -n aihot/install.sh && bash -n neat-freak/scripts/audit-inventory.sh
-      - run: python -B agent-cast/tests/lint_skill.py && python -B -m unittest discover -s agent-cast/tests -v
+      - run: python -B tests/lint_agent_cast.py

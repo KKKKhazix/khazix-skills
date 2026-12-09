@@ -24,4 +24,4 @@
 
 ## 没有持久业务状态的部分
 
-`leader`、`khazix-writer`、`neat-freak`、`hv-analysis` 的主体是指令和一次性校验/生成程序；`neat-freak/evals/fixtures` 是假的评测项目。它们没有后台任务、数据库、商务或意见生命周期，不把流程文字或测试变量伪算为线上状态机。另一个仓库 `human-writing` 同样是静态 Skill 与文本校验工具，不受本仓库状态影响。
+`leader`、`khazix-writer`、`neat-freak`、`hv-analysis` 的主体是指令和一次性校验/生成程序；`tests/evals/neat-freak/fixtures` 是假的评测项目。它们没有后台任务、数据库或持久业务状态，不把流程文字或测试变量误算为运行状态。另一个仓库 `human-writing` 同样是静态 Skill 与文本校验工具，不受本仓库状态影响。

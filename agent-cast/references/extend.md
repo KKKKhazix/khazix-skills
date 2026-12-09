@@ -71,11 +71,11 @@ after: 拿到回答后的处理方式 （可选：脚本会在结果末尾提示
 
 ## 二次开发与改脚本本身
 
-遇到新问题时，优先把逻辑修进脚本并补一条用模拟助手跑的测试，而不是往说明文档里堆叮嘱。改完跑通这两条检查即可：
+遇到新问题时，优先把逻辑修进脚本并补一条用模拟助手跑的测试，而不是往说明文档里堆叮嘱。在仓库根目录跑通这两条检查即可：
 
 ```bash
-python3 tests/lint_skill.py
-python3 -m unittest discover -s tests
+python3 tests/lint_agent_cast.py
+python3 -m unittest discover -s tests -p 'test_agent_cast.py'
 ```
 
 第一条做静态和结构校验（语法、未定义变量、场景与名录格式、文档里的命令参数和链接、密钥扫描）；第二条用模拟助手把所有护栏和流程完整走一遍，不消耗真实额度。

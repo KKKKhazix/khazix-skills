@@ -92,4 +92,4 @@ mkdir -p ~/.gemini/config/skills && ln -sfn ~/.agents/skills/agent-cast ~/.gemin
 
 ## 协议
 
-本项目采用 [MIT 协议](LICENSE) 开源。玩得开心！
+本项目采用 [MIT 协议](../LICENSE) 开源。玩得开心！

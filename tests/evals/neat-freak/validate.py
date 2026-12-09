@@ -10,7 +10,9 @@ import stat
 from pathlib import Path
 
 
-ROOT = Path(__file__).resolve().parents[1]
+EVAL_ROOT = Path(__file__).resolve().parent
+REPO_ROOT = EVAL_ROOT.parents[2]
+ROOT = REPO_ROOT / "neat-freak"
 SKILL = ROOT / "SKILL.md"
 
 EXPLICIT_MARKERS = ("neat-freak", "洁癖", "/neat")
@@ -72,7 +74,7 @@ def main() -> None:
     for forbidden in (" rm ", "mv ", "git clean", "git reset", "systemctl"):
         assert forbidden not in inventory_text, f"inventory script contains mutation primitive: {forbidden}"
 
-    eval_data = json.loads((ROOT / "evals/evals.json").read_text(encoding="utf-8"))
+    eval_data = json.loads((EVAL_ROOT / "evals.json").read_text(encoding="utf-8"))
     assert eval_data["skill_name"] == "neat-freak"
     evals = eval_data["evals"]
     ids = [item["id"] for item in evals]
@@ -94,9 +96,9 @@ def main() -> None:
         for relative in item.get("files", []):
             path = Path(relative)
             assert not path.is_absolute(), f"eval {item['id']} is not portable: {relative}"
-            assert (ROOT / path).exists(), f"eval {item['id']} fixture missing: {relative}"
+            assert (REPO_ROOT / path).exists(), f"eval {item['id']} fixture missing: {relative}"
 
-    trigger_data = json.loads((ROOT / "evals/trigger-eval.json").read_text(encoding="utf-8"))
+    trigger_data = json.loads((EVAL_ROOT / "trigger-eval.json").read_text(encoding="utf-8"))
     positives = sum(bool(item["should_trigger"]) for item in trigger_data)
     assert len(trigger_data) >= 20, "trigger eval set is too small"
     assert 8 <= positives <= len(trigger_data) - 8, "trigger eval set is imbalanced"
@@ -116,13 +118,17 @@ def main() -> None:
     assert any(item["query"] == "整理" and not item["should_trigger"] for item in trigger_data)
     assert any("old-feature" in item["query"] and not item["should_trigger"] for item in trigger_data)
 
+    this_file = Path(__file__).resolve()
     all_skill_text = "\n".join(
         path.read_text(encoding="utf-8", errors="ignore")
-        for path in ROOT.rglob("*")
-        if path.is_file() and path.suffix in {".md", ".json", ".py", ".sh"}
+        for base in (ROOT, EVAL_ROOT)
+        for path in base.rglob("*")
+        if path.is_file()
+        and path.resolve() != this_file
+        and path.suffix in {".md", ".json", ".py", ".sh"}
     )
-    old_external_root = "/Users/khazix/code/my/" + "skill-build"
-    assert old_external_root not in all_skill_text, "evals still depend on an external absolute path"
+    assert not re.search(r"/Users/[A-Za-z0-9._-]+/", all_skill_text), "evals contain a local macOS absolute path"
+    assert "skill-build" not in all_skill_text, "evals still reference an external workspace path"
     retired_platforms = ("Open" + "Code", "Open" + "Claw", "open" + "code", "open" + "claw")
     for retired_platform in retired_platforms:
         assert retired_platform not in all_skill_text, f"retired platform remains: {retired_platform}"

@@ -1,1 +1,9 @@
 * text=auto eol=lf
+
+/.gitattributes export-ignore
+/.gitignore export-ignore
+/.github export-ignore
+/AGENTS.md export-ignore
+/STATES.md export-ignore
+/scripts export-ignore
+/tests export-ignore
