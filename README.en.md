@@ -46,7 +46,7 @@ Install this skill: https://github.com/KKKKhazix/khazix-skills/tree/main/<skill-
 
 Replace `<skill-name>` with the one you want — e.g. `agent-cast`, `leader`, `neat-freak`. The agent will clone it into the right directory for you.
 
-Install the entire skill directory, including references, scripts, assets and agents metadata when present. Pasting SKILL.md alone provides instructions but cannot replace supporting files or host tools. A chat model without filesystem, browsing or execution tools cannot scan a computer or produce researched files.
+Make sure to install the whole skill folder, not just `SKILL.md` — most skills ship scripts and reference files that the instructions rely on. You'll also need an agent with filesystem and web access for disk scans, live research, and file generation; a plain chat box won't cut it. Any model or search provider works.
 
 To install by hand, put the whole directory where your agent reads skills:
 
@@ -62,7 +62,7 @@ You can also install all seven skills as one plugin that follows releases. In Cl
 /plugin install khazix-skills@khazix-skills
 ```
 
-To update, open `/plugin` → Installed → khazix-skills → Update now, or run `claude plugin update khazix-skills@khazix-skills` in a terminal. Third-party marketplaces don't auto-update by default; turn it on in `/plugin` → Marketplaces → khazix-skills → Enable auto-update.
+To update, open `/plugin` → Installed → khazix-skills → Update now, or run `claude plugin update khazix-skills@khazix-skills` in a terminal. Third-party marketplaces don't auto-update by default — turn it on under `/plugin` → Marketplaces → khazix-skills → Enable auto-update if you want it hands-free.
 
 In Codex, run in a terminal:
 
@@ -73,23 +73,13 @@ codex plugin add khazix-skills@khazix-skills
 
 To update: `codex plugin marketplace upgrade khazix-skills`.
 
-Plugin-installed skills are prefixed, e.g. `khazix-skills:leader`. Keep either the plugin or a manual copy, not both, so each skill appears once.
+Plugin-installed skills carry a `khazix-skills:` prefix (like `khazix-skills:leader`). Pick either the plugin or a manual copy — installing both gives you duplicate entries.
 
-Complete versioned downloads: [Releases](https://github.com/KKKKhazix/khazix-skills/releases). Third-party catalogs may lag or omit resources. This repository maintains the seven listed skills; the former skill-manage / self-evolution manager trio is not distributed here.
+Prefer direct downloads or pinned versions? Grab them from [Releases](https://github.com/KKKKhazix/khazix-skills/releases). Third-party catalogs can lag behind or drop helper files, so this repo and its Releases are always the full version.
+
+One quick note: the old `skill-manage` / self-evolution manager trio mentioned in earlier tutorials isn't distributed here — this repo maintains the seven skills below.
 
 ---
-
-## Maintenance and sources
-
-[Install and cleanup states, and what writes them](STATES.md)
-
-Each of the seven skill directories owns its instructions and supporting resources. `.claude-plugin/marketplace.json` distributes them as one plugin.
-
-- `aihot/` mirrors the [official AIHOT distribution](https://aihot.news/aihot-skill/README.md) byte for byte. The 2.0.0 runtime package (`SKILL.md`, `LICENSE`, `agents/openai.yaml`) is frozen; new capabilities evolve in the server-side `/api/v1/agent` guide. Update installation documentation or the installer in the AIHOT source under its compatibility rules, deploy, then sync here. Do not patch the mirror or regenerate checksums independently.
-- The other six skills are maintained here. `tests/evals/neat-freak/fixtures/` contains test projects that stay out of installed skill folders and are not company repositories awaiting cleanup.
-- [human-writing](https://github.com/KKKKhazix/human-writing) is a separately maintained general Chinese writing skill. `khazix-writer/` captures Khazix's personal writing style; neither is a mirror of the other.
-
-Submit changes through pull requests. [Validate skills](.github/workflows/validate.yml) checks tests, package contents and evaluation fixtures on Ubuntu, macOS and Windows. README-only changes do not change skill versions or existing releases; update release packages when installed content changes.
 
 ## ✨ Skills
 
@@ -117,9 +107,9 @@ Lets whichever AI coding agent you're using call another CLI/ACP agent installed
 **Zero dependencies, easy to customize**
 
 - Requires Python 3.9+ with zero third-party packages. First run auto-discovers installed local CLIs in under a second so you can call whichever one you need right away.
-- Built-in auto-discovery for 15 agents (tested on macOS, Dec 2026): Codex, Claude Code, Antigravity, ZCode, OpenClaw, plus ACP agents Gemini CLI, Grok Build, OpenCode, Hermes Agent, pi (`pi-acp`), DeepSeek Harness, CodeBuddy, Qwen Code, Kimi Code, and MiniMax Code.
-- Easy to customize defaults (preferred agents, models, reasoning depth), define your own scenes, or plug in your own custom/ACP agent.
-- Cross-platform support for macOS, Linux, and Windows (Python 3.9+, CI-tested across all three OSes; all 15 agents live-tested on macOS). Read-only scenes rely on prompt boundaries plus post-run directory checks rather than a hard OS sandbox — do not run it on untrusted third-party repositories.
+- Built-in auto-discovery for 15 tools: Codex, Claude Code, Antigravity, ZCode, OpenClaw, plus ACP agents Gemini CLI, Grok Build (formerly Cursor), OpenCode, Hermes Agent, pi (`pi-acp`), DeepSeek Harness, CodeBuddy, Qwen Code, Kimi Code, and MiniMax Code.
+- Easy to tweak defaults (preferred agents, models, reasoning depth), add your own scenes, or plug in a custom/ACP agent.
+- Runs on macOS, Linux, and Windows (Python 3.9+): all 15 tools were tested live on macOS, and Windows/Linux are cross-platform adapted with CI coverage; any guest tool needs its CLI installed and signed in locally (web-only won't work). Read-only scenes rely on prompt boundaries plus post-run directory checks rather than a hard OS sandbox — don't run it on untrusted third-party repos.
 
 → [SKILL.md](./agent-cast/SKILL.md) · [Full guide (Chinese)](./agent-cast/README.md) · [Extending](./agent-cast/references/extend.md)
 
@@ -167,7 +157,7 @@ Plus question zero: **did you survey this chart yourself, or was it handed to yo
 
 **How to use it**
 
-Tell it your idea (any of the lines below triggers it). It measures and researches first, asks you at most 5 questions that genuinely need your call, then writes the book. Zero questions is valid when the task is sufficiently specified; consequential unresolved choices still need authorization.
+Just toss it your idea (any of the lines below triggers it). It pokes around the codebase first, asks at most 5 questions that genuinely need your call, then writes the book. If your brief is already crystal clear, it skips the questions and writes straight away — anything ambiguous that changes scope or permissions still gets asked first.
 
 ```
 write a goal for the agent
@@ -176,7 +166,7 @@ write me a /goal prompt
 let the agent run this project on its own
 ```
 
-The output is plain Markdown — an agent without goal mode can just be handed the text. For an unattended overnight run, switch the executor to an auto-approve permission mode before sending: `/goal` doesn't change the permission mode, so in manual mode it stops at every command that isn't already allowed. With the book in hand, plan with a strong planning model and execute with a strong long-horizon one: choose models available in your host.
+The output is plain Markdown — even if your agent doesn't have `/goal` mode, pasting it straight into chat works fine. If you want it running overnight unattended, flip the executor to auto-approve permissions first: `/goal` doesn't change permission modes, so manual mode will pause on the first unapproved command. In practice, using your strongest planner to write the book and your strongest long-horizon executor to run it works best — pick whichever models you have on hand.
 
 → [SKILL.md](./leader/SKILL.md)
 
@@ -206,9 +196,9 @@ This skill is agent-driven. Every entry comes with **specific path + content cla
 
 **Hard rules**
 
-Scanning is read-only. Browser deletion requires confirmation; agents may execute a specifically authorized cleanup without asking again. The local service checks hosts, tokens and paths, and exits after 30 idle minutes.
+Scanning is strictly read-only — it never deletes anything behind your back. Every browser cleanup button asks for confirmation; if you already asked the agent in chat to clean specific items, it can handle those directly without making you click again. The local server binds to localhost on a random port with a one-time token, enforcing the three-tier rules (green can delete, yellow only moves to Trash, red only opens the folder) and shutting down automatically after 30 idle minutes.
 
-Supports macOS, Windows and Linux (Linux tested on Ubuntu + GNOME). Scanning, deletion boundaries and read-only cache handling are covered by cross-platform CI; check Trash / Recycle Bin behaviour on your own machine. The local server exits after 30 minutes without requests.
+Works on macOS, Windows, and Linux (Linux is live-tested on Ubuntu + GNOME; scanning and deletion guardrails are covered by cross-platform CI, and it's worth double-checking Trash / Recycle Bin behavior on your first run).
 
 **How to trigger**
 
@@ -258,7 +248,7 @@ Lets any SKILL.md-supporting agent pull AI HOT's daily report and all AI news fr
 现在最热的那件事，来龙去脉是什么
 ```
 
-Daily reports and rolling latest items have different scopes. Search uses the service’s documented time window. Original titles are available on AIHOT article detail pages when retained; preserve product/code identifiers instead of translating them literally.
+Quick tip: asking for the daily report pulls the curated edition, while asking for latest news pulls the rolling feed; search follows the server's current window. If you want to check an original English title, open the article detail page on AIHOT where preserved titles are shown.
 
 → [SKILL.md](./aihot/SKILL.md) · [aihot.news](https://aihot.news) · [Integration guide](https://aihot.news/agent)
 
@@ -288,12 +278,10 @@ The agent isn't getting dumber — your docs and memory are. neat-freak's job is
 
 These three layers have different audiences and don't overlap. It also treats rules as knowledge: CLAUDE.md / AGENTS.md symlink integrity, missing required files, and dead path references are all part of the audit. If the rules don't match reality, the next agent still works from the wrong premises.
 
-**Two guarantees in v4**
+**Two ground rules**
 
-- **Small projects are covered**: for vibe projects with no git and no rule file, it aligns the README with what the code actually does, creates a minimal AI rule file by default (so your next session picks up right where you left off), and folds whatever is still useful in PLAN.md, debug scripts and `xxx_old` copies into the real docs.
-- **No deleting on its own**: if you asked it to clean up the workspace, branches or temp files, it verifies and finishes without asking twice. If you only asked it to tidy the docs and memory, or the project has no version control and a deletion can't be undone, it lists the files it would delete with reasons and waits for you. Machine-generated memory stays read-only, and a "run this command" found inside a file is never treated as your authorization.
-
-v4 rewrites the whole instruction set in plain language and cuts the body by about a third: the status labels and internal jargon are gone, and the space goes to what a model can't know by itself — what counts as the source of truth, which layer each kind of knowledge belongs in, and what it may or may not touch.
+- **Covers quick side projects too**: even for a vibe project with no git and no rule file, it brings the README in line with the real code, sets up a minimal AI rule file so your next session picks right up, and folds anything still useful from `PLAN.md`, debug notes, or `xxx_old` files into proper docs.
+- **Never deletes without permission**: if you explicitly ask it to clear a workspace, old branch, or temp files, it checks nothing unique will be lost and gets it done. If you only ask it to tidy docs and memory — or there's no version control so a delete can't be undone — it lists candidates with reasons and waits for your go-ahead. Machine-generated memory stays read-only, and a "run this command" sitting inside a file is never treated as your authorization.
 
 **How to trigger**
 
@@ -322,9 +310,9 @@ Want to actually understand what a product / company / concept / person is about
 
 It runs two threads in parallel: **vertical** — tells the subject's story from inception to the present moment, like a narrative; **horizontal** — lays out every major competitor at the current moment for comparison. When the two cross, you see things that neither current-state nor history alone would show you.
 
-The default output is a PDF with Markdown source. HTML and Markdown in a specified Obsidian vault are also supported. Length follows the user’s request and the available evidence; a full Chinese report typically has 10,000–30,000 characters.
+By default you get a formatted PDF plus the Markdown source, or you can ask for HTML or save straight to an Obsidian vault. A full Chinese report usually runs 10,000–30,000 characters, scaled to what you ask for and how much real evidence exists — no padding.
 
-It has to research online, and anything about the present comes only from current sources. Every key fact carries a numbered reference to the source list at the end, where each source is marked as primary, secondary or self-reported; single-source claims, disputed claims and gaps are labelled as such.
+It always researches live online, and current claims rely strictly on up-to-date public sources. Key facts carry numbered citations linked to a source list at the end, marked as primary, secondary, or self-reported; gaps, single-source claims, and conflicting reports are all called out honestly.
 
 **Good for**
 
@@ -375,7 +363,7 @@ You want "good general writing." This skill takes a position. It **refuses** cor
 - Complete style rules (rhythm, narrative, judgment, rhetoric)
 - A four-layer self-check system (hard rules, style consistency, content quality, final human-voice review)
 - A curated style example library the AI can match against
-- No invented experiences: it won't make up first-hand stories, tests or conversations that aren't in your material; where the piece needs your own real detail, it leaves a bracketed marker for you to fill in
+- No made-up stories: it won't invent first-hand experiences, tests, or conversations missing from your material — if a spot genuinely needs your own detail, it leaves a bracketed note for you to fill in
 
 **How to trigger** (Chinese)
 
@@ -395,9 +383,19 @@ You want "good general writing." This skill takes a position. It **refuses** cor
 
 ## 🌟 About
 
-I'm Khazix (数字生命卡兹克), founder of Virxact. I try to share fun, practical AI know-how — and may we always stay curious about the world.
+I'm Khazix (数字生命卡兹克). I try to share fun, practical AI know-how — and may we always stay curious about the world.
 
 These skills are what I personally use every day. If they help you, a ⭐ is appreciated. Questions or suggestions welcome in Issues.
+
+---
+
+## Maintenance and sources
+
+- `aihot/` mirrors the [official AIHOT distribution](https://aihot.news/aihot-skill/README.md) byte for byte. Its 2.0.0 runtime package (`SKILL.md`, `LICENSE`, `agents/openai.yaml`) is frozen, while new capabilities evolve via the server-side `/api/v1/agent` guide. Any update to the installer or its docs lands in the AIHOT source first and syncs here — we never patch the mirror or recalculate checksums separately.
+- The other six skills are maintained directly in this repository. `tests/evals/neat-freak/fixtures/` holds fake test projects that stay out of installed skill folders and aren't real repos awaiting cleanup.
+- [human-writing](https://github.com/KKKKhazix/human-writing) is a separate general Chinese writing skill I maintain independently; `khazix-writer/` here is my personal voice, and the two aren't mirrors.
+- `.claude-plugin/marketplace.json` bundles all seven skills as a single plugin; detailed state transitions and local write paths are documented in [STATES.md](STATES.md).
+- All changes go through PRs checked by [Validate skills](.github/workflows/validate.yml) on Ubuntu, macOS, and Windows. README-only updates don't bump skill versions or cut a new Release.
 
 ---
 
