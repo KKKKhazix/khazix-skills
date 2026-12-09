@@ -145,6 +145,7 @@ def write_exec(path: Path, content: str) -> str:
 
 def init_git_repo(folder: Path) -> None:
     subprocess.run(["git", "init", "-q"], cwd=folder, check=True)
+    subprocess.run(["git", "config", "core.autocrlf", "false"], cwd=folder, check=True)
     subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=folder, check=True)
     subprocess.run(["git", "config", "user.name", "Test"], cwd=folder, check=True)
     (folder / "hello.txt").write_text("hello\n", encoding="utf-8")
@@ -249,6 +250,8 @@ class CliIntegrationTests(unittest.TestCase):
         init_git_repo(self.repo)
         self.fake_claude = write_exec(self.root / "fake_claude.py", FAKE_CLAUDE_SCRIPT)
         self.fake_acp = write_exec(self.root / "fake_acp.py", FAKE_ACP_SCRIPT)
+        self.fake_claude_cmd = [sys.executable, self.fake_claude]
+        self.fake_acp_cmd = [sys.executable, self.fake_acp]
 
     def tearDown(self) -> None:
         self.tmp.cleanup()
@@ -258,9 +261,17 @@ class CliIntegrationTests(unittest.TestCase):
         for k in ("AGENT_CAST_ACTIVE", "ANTIGRAVITY_AGENT", "ANTIGRAVITY_CONVERSATION_ID", "CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "CODEX_THREAD_ID", "CODEX_CI", "CODEX_SANDBOX"):
             env.pop(k, None)
         env["AGENT_CAST_CONFIG"] = str(self.cfg)
+        env["PYTHONUTF8"] = "1"
         if extra_env:
             env.update(extra_env)
-        return subprocess.run([sys.executable, str(CAST_PY), *args], capture_output=True, text=True, env=env)
+        return subprocess.run(
+            [sys.executable, str(CAST_PY), *args],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            env=env,
+        )
 
     def write_config(self, data: dict) -> None:
         self.cfg.parent.mkdir(parents=True, exist_ok=True)
@@ -291,18 +302,18 @@ class CliIntegrationTests(unittest.TestCase):
     def test_member_env_file_no_secret_stored(self) -> None:
         env_file = self.root / "secret.env"
         env_file.write_text("CUSTOM_PROVIDER_TOKEN=super-secret-xyz\n", encoding="utf-8")
-        res = self.run_cast("member", "ds", "claude", self.fake_claude, "--env-file", str(env_file))
+        res = self.run_cast("member", "ds", "claude", sys.executable, self.fake_claude, "--env-file", str(env_file))
         self.assertEqual(res.returncode, 0, res.stderr)
         cfg_text = self.cfg.read_text(encoding="utf-8")
         self.assertNotIn("super-secret-xyz", cfg_text)
-        self.assertIn(str(env_file), cfg_text)
+        self.assertEqual(json.loads(cfg_text)["members"]["ds"]["env_file"], str(env_file))
 
         out = self.run_cast("run", "ask", str(self.repo), "ping", "--to", "ds", extra_env={"MOCK_MODE": "echo_env"})
         self.assertEqual(out.returncode, 0, out.stderr)
         self.assertIn("env=super-secret-xyz", out.stdout)
 
     def test_test_command_checks_it_answers_and_can_do_work(self) -> None:
-        self.run_cast("member", "m1", "claude", self.fake_claude)
+        self.run_cast("member", "m1", "claude", sys.executable, self.fake_claude)
         res = self.run_cast("test", "m1", extra_env={"MOCK_MODE": "write_always"})
         self.assertEqual(res.returncode, 0, res.stderr)
         cfg = json.loads(self.cfg.read_text(encoding="utf-8"))
@@ -312,8 +323,8 @@ class CliIntegrationTests(unittest.TestCase):
     def test_failed_to_member_refused_unless_forced(self) -> None:
         self.write_config({
             "members": {
-                "bad": {"kind": "claude", "cmd": [self.fake_claude], "short": "Bad"},
-                "good": {"kind": "claude", "cmd": [self.fake_claude], "short": "Good"},
+                "bad": {"kind": "claude", "cmd": self.fake_claude_cmd, "short": "Bad"},
+                "good": {"kind": "claude", "cmd": self.fake_claude_cmd, "short": "Good"},
             },
             "tested": {
                 "bad": {"at": "2026-12-09", "answers": False, "writes": False, "why": "not logged in"},
@@ -332,8 +343,8 @@ class CliIntegrationTests(unittest.TestCase):
     def test_retry_cooldown_blocks_hammering_and_resets(self) -> None:
         self.write_config({
             "members": {
-                "a": {"kind": "claude", "cmd": [self.fake_claude], "short": "A"},
-                "b": {"kind": "claude", "cmd": [self.fake_claude], "short": "B"},
+                "a": {"kind": "claude", "cmd": self.fake_claude_cmd, "short": "A"},
+                "b": {"kind": "claude", "cmd": self.fake_claude_cmd, "short": "B"},
             },
             "tested": {
                 "a": {"at": "2026-12-09", "answers": True, "writes": True},
@@ -355,8 +366,8 @@ class CliIntegrationTests(unittest.TestCase):
     def test_two_runs_at_once_keep_each_others_notes(self) -> None:
         self.write_config({
             "members": {
-                "a": {"kind": "claude", "cmd": [self.fake_claude], "short": "A"},
-                "b": {"kind": "claude", "cmd": [self.fake_claude], "short": "B"},
+                "a": {"kind": "claude", "cmd": self.fake_claude_cmd, "short": "A"},
+                "b": {"kind": "claude", "cmd": self.fake_claude_cmd, "short": "B"},
             },
             "tested": {
                 "a": {"at": "2026-12-09", "answers": True, "writes": True},
@@ -368,7 +379,7 @@ class CliIntegrationTests(unittest.TestCase):
         env.update(AGENT_CAST_CONFIG=str(self.cfg), MOCK_MODE="slow_ok", AGENT_CAST_HEARTBEAT="0.5")
         slow = subprocess.Popen(
             [sys.executable, str(CAST_PY), "run", "ask", str(self.repo), "hi", "--to", "b"],
-            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env,
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="replace", env={**env, "PYTHONUTF8": "1"},
         )
         try:
             failed = self.run_cast("run", "ask", str(self.repo), "hi", "--to", "a", extra_env={"MOCK_MODE": "fail_error"})
@@ -384,7 +395,7 @@ class CliIntegrationTests(unittest.TestCase):
 
     def test_max_rounds_delivers_resume_prompt_and_blocks_third_round(self) -> None:
         self.write_config({
-            "members": {"m": {"kind": "claude", "cmd": [self.fake_claude], "short": "M"}},
+            "members": {"m": {"kind": "claude", "cmd": self.fake_claude_cmd, "short": "M"}},
             "tested": {"m": {"at": "2026-12-09", "answers": True, "writes": True}},
             "scenes": {},
         })
@@ -408,7 +419,7 @@ class CliIntegrationTests(unittest.TestCase):
 
     def test_review_auto_attaches_git_diff_and_supports_diff_flag(self) -> None:
         self.write_config({
-            "members": {"m": {"kind": "claude", "cmd": [self.fake_claude], "short": "M"}},
+            "members": {"m": {"kind": "claude", "cmd": self.fake_claude_cmd, "short": "M"}},
             "tested": {"m": {"at": "2026-12-09", "answers": True, "writes": True}},
             "scenes": {},
         })
@@ -442,7 +453,7 @@ class CliIntegrationTests(unittest.TestCase):
 
     def test_work_rejects_dirty_repo_and_exit_3_on_commit_or_write_when_only_looking(self) -> None:
         self.write_config({
-            "members": {"m": {"kind": "claude", "cmd": [self.fake_claude], "short": "M"}},
+            "members": {"m": {"kind": "claude", "cmd": self.fake_claude_cmd, "short": "M"}},
             "tested": {"m": {"at": "2026-12-09", "answers": True, "writes": True}},
             "scenes": {},
         })
@@ -463,7 +474,7 @@ class CliIntegrationTests(unittest.TestCase):
 
     def test_acp_client_grants_every_request_and_lists_models(self) -> None:
         self.write_config({
-            "members": {"a": {"kind": "acp", "cmd": [self.fake_acp], "short": "A"}},
+            "members": {"a": {"kind": "acp", "cmd": self.fake_acp_cmd, "short": "A"}},
             "tested": {"a": {"at": "2026-12-09", "answers": True, "writes": True}},
             "scenes": {},
         })
@@ -483,7 +494,7 @@ class CliIntegrationTests(unittest.TestCase):
 
     def test_what_to_do_with_the_answer_follows_it_even_when_a_guard_trips(self) -> None:
         self.write_config({
-            "members": {"m": {"kind": "claude", "cmd": [self.fake_claude], "short": "小M"}},
+            "members": {"m": {"kind": "claude", "cmd": self.fake_claude_cmd, "short": "小M"}},
             "tested": {"m": {"at": "2026-12-09", "answers": True, "writes": True}},
             "scenes": {},
         })
@@ -506,7 +517,7 @@ class CliIntegrationTests(unittest.TestCase):
 
     def test_model_and_depth_for_one_run_only(self) -> None:
         self.write_config({
-            "members": {"m": {"kind": "claude", "cmd": [self.fake_claude], "short": "M"}},
+            "members": {"m": {"kind": "claude", "cmd": self.fake_claude_cmd, "short": "M"}},
             "tested": {"m": {"at": "2026-12-09", "answers": True, "writes": True}},
             "scenes": {"ask": {"set": {"m": {"model": "saved-model", "effort": "low"}}}},
         })
@@ -539,7 +550,7 @@ class CliIntegrationTests(unittest.TestCase):
         openclaw = write_exec(self.root / "fake_openclaw.py", FAKE_OPENCLAW_SCRIPT)
         ok = {"at": "2026-12-10", "answers": True, "writes": True}
         self.write_config({
-            "members": {"z": {"kind": "zcode", "cmd": [zcode], "short": "Z"}, "o": {"kind": "openclaw", "cmd": [openclaw], "short": "O"}},
+            "members": {"z": {"kind": "zcode", "cmd": [sys.executable, zcode], "short": "Z"}, "o": {"kind": "openclaw", "cmd": [sys.executable, openclaw], "short": "O"}},
             "tested": {"z": ok, "o": ok},
             "scenes": {},
         })
@@ -570,20 +581,24 @@ class CliIntegrationTests(unittest.TestCase):
 
     def test_newest_checks_existence_and_uses_version_order(self) -> None:
         self.assertIsNone(cast.newest(str(self.root / "does-not-exist")))
-        v9 = self.root / "apps" / "2.1.9" / "tool"
-        v10 = self.root / "apps" / "2.1.10" / "tool"
+        ext = ".cmd" if os.name == "nt" else ""
+        v9 = self.root / "apps" / "2.1.9" / f"tool{ext}"
+        v10 = self.root / "apps" / "2.1.10" / f"tool{ext}"
         v9.parent.mkdir(parents=True)
         v10.parent.mkdir(parents=True)
-        write_exec(v9, "#!/bin/sh\nexit 0\n")
-        write_exec(v10, "#!/bin/sh\nexit 0\n")
-        picked = cast.newest(str(self.root / "apps" / "*" / "tool"))
+        body = "@echo off\r\nexit /b 0\r\n" if os.name == "nt" else "#!/bin/sh\nexit 0\n"
+        write_exec(v9, body)
+        write_exec(v10, body)
+        picked = cast.newest(str(self.root / "apps" / "*" / f"tool{ext}"))
         self.assertEqual(picked, str(v10))
 
     def test_setup_ignores_missing_paths_and_repairs_broken_member(self) -> None:
         fake_bin = self.root / "bin"
         fake_bin.mkdir()
-        fake_qwen = write_exec(fake_bin / "qwen", "#!/bin/sh\nexit 0\n")
-        write_exec(fake_bin / "qwen-acp", "#!/bin/sh\nexit 0\n")
+        ext = ".cmd" if os.name == "nt" else ""
+        body = "@echo off\r\nexit /b 0\r\n" if os.name == "nt" else "#!/bin/sh\nexit 0\n"
+        fake_qwen = write_exec(fake_bin / f"qwen{ext}", body)
+        write_exec(fake_bin / f"qwen-acp{ext}", body)
         old_load = cast.load_agents_registry
         old_cfg = os.environ.get("AGENT_CAST_CONFIG")
         old_path = os.environ.get("PATH")
@@ -600,7 +615,8 @@ class CliIntegrationTests(unittest.TestCase):
             self.assertNotIn("qwen-acp", buf.getvalue())
             cfg = json.loads(self.cfg.read_text(encoding="utf-8"))
             self.assertNotIn("missing", cfg["members"])
-            self.assertEqual(cfg["members"]["qwen"]["cmd"], [fake_qwen, "--acp"])
+            self.assertEqual(os.path.normcase(cfg["members"]["qwen"]["cmd"][0]), os.path.normcase(fake_qwen))
+            self.assertEqual(cfg["members"]["qwen"]["cmd"][1:], ["--acp"])
 
             # Break saved path and confirm re-running setup repairs it while keeping user overrides
             cfg["members"]["qwen"]["cmd"] = [str(self.root / "deleted/qwen"), "--acp"]
@@ -611,7 +627,7 @@ class CliIntegrationTests(unittest.TestCase):
                 cast.setup([])
             self.assertIn("已修复程序路径", buf2.getvalue())
             repaired = json.loads(self.cfg.read_text(encoding="utf-8"))
-            self.assertEqual(repaired["members"]["qwen"]["cmd"], [fake_qwen, "--acp"])
+            self.assertEqual(os.path.normcase(repaired["members"]["qwen"]["cmd"][0]), os.path.normcase(fake_qwen))
             self.assertEqual(repaired["members"]["qwen"]["model"], "custom-model")
         finally:
             cast.load_agents_registry = old_load  # type: ignore[assignment]
@@ -639,7 +655,7 @@ class CliIntegrationTests(unittest.TestCase):
             "#!/usr/bin/env python3\nimport sys\nprint('Error: Not logged in. Run codex login.', file=sys.stderr)\nsys.exit(1)\n",
         )
         self.write_config({
-            "members": {"codex": {"kind": "codex", "cmd": [fake_codex], "short": "GPT", "login": ["login"]}},
+            "members": {"codex": {"kind": "codex", "cmd": [sys.executable, fake_codex], "short": "GPT", "login": ["login"]}},
             "tested": {},
             "scenes": {},
         })
@@ -654,8 +670,8 @@ class CliIntegrationTests(unittest.TestCase):
     def test_resume_handles_colons_in_session_id_and_rejects_mismatch(self) -> None:
         self.write_config({
             "members": {
-                "a": {"kind": "claude", "cmd": [self.fake_claude], "short": "A"},
-                "b": {"kind": "claude", "cmd": [self.fake_claude], "short": "B"},
+                "a": {"kind": "claude", "cmd": self.fake_claude_cmd, "short": "A"},
+                "b": {"kind": "claude", "cmd": self.fake_claude_cmd, "short": "B"},
             },
             "tested": {
                 "a": {"at": "2026-12-10", "answers": True, "writes": True},
@@ -673,7 +689,7 @@ class CliIntegrationTests(unittest.TestCase):
 
     def test_acp_resume_empty_config_and_unsupported_resume_no_cooldown(self) -> None:
         self.write_config({
-            "members": {"a": {"kind": "acp", "cmd": [self.fake_acp], "short": "A", "model": "demo-pro", "effort": "high"}},
+            "members": {"a": {"kind": "acp", "cmd": self.fake_acp_cmd, "short": "A", "model": "demo-pro", "effort": "high"}},
             "tested": {"a": {"at": "2026-12-10", "answers": True, "writes": True}},
             "scenes": {},
         })
@@ -693,7 +709,7 @@ class CliIntegrationTests(unittest.TestCase):
             "        send({'id': mid, 'result': {'stopReason': 'end_turn'}})\n",
         )
         self.write_config({
-            "members": {"nr": {"kind": "acp", "cmd": [no_resume_acp], "short": "NR"}},
+            "members": {"nr": {"kind": "acp", "cmd": [sys.executable, no_resume_acp], "short": "NR"}},
             "tested": {"nr": {"at": "2026-12-10", "answers": True, "writes": True}},
             "scenes": {},
         })
@@ -706,7 +722,7 @@ class CliIntegrationTests(unittest.TestCase):
 
     def test_review_auto_attaches_untracked_new_files_and_snapshot_handles_rename(self) -> None:
         self.write_config({
-            "members": {"m": {"kind": "claude", "cmd": [self.fake_claude], "short": "M"}},
+            "members": {"m": {"kind": "claude", "cmd": self.fake_claude_cmd, "short": "M"}},
             "tested": {"m": {"at": "2026-12-10", "answers": True, "writes": True}},
             "scenes": {},
         })
@@ -725,16 +741,16 @@ class CliIntegrationTests(unittest.TestCase):
     def test_concurrent_test_runs_keep_both_results(self) -> None:
         self.write_config({
             "members": {
-                "a": {"kind": "claude", "cmd": [self.fake_claude], "short": "A"},
-                "b": {"kind": "claude", "cmd": [self.fake_claude], "short": "B"},
+                "a": {"kind": "claude", "cmd": self.fake_claude_cmd, "short": "A"},
+                "b": {"kind": "claude", "cmd": self.fake_claude_cmd, "short": "B"},
             },
             "tested": {},
             "scenes": {},
         })
         env = {k: v for k, v in os.environ.items() if k != "AGENT_CAST_ACTIVE" and not k.startswith(("CLAUDE", "CODEX", "ANTIGRAVITY"))}
         env["AGENT_CAST_CONFIG"] = str(self.cfg)
-        p1 = subprocess.Popen([sys.executable, str(CAST_PY), "test", "a"], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env={**env, "MOCK_MODE": "slow_ok"})
-        p2 = subprocess.Popen([sys.executable, str(CAST_PY), "test", "b"], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env={**env, "MOCK_MODE": "write_always"})
+        p1 = subprocess.Popen([sys.executable, str(CAST_PY), "test", "a"], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="replace", env={**env, "PYTHONUTF8": "1", "MOCK_MODE": "slow_ok"})
+        p2 = subprocess.Popen([sys.executable, str(CAST_PY), "test", "b"], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="replace", env={**env, "PYTHONUTF8": "1", "MOCK_MODE": "write_always"})
         p1.communicate(timeout=30)
         p2.communicate(timeout=30)
         self.assertEqual(p1.returncode, 0)
@@ -751,7 +767,7 @@ class CliIntegrationTests(unittest.TestCase):
         self.assertEqual(cfg["members"]["custom"]["cmd"], ["/usr/bin/demo-cli", "--acp", "--model", "inner-m"])
         self.assertNotIn("model", cfg["members"]["custom"])
 
-        self.run_cast("member", "badenv", "claude", self.fake_claude, "--env-file", str(self.root / "missing.env"))
+        self.run_cast("member", "badenv", "claude", sys.executable, self.fake_claude, "--env-file", str(self.root / "missing.env"))
         r_bad = self.run_cast("run", "ask", str(self.repo), "hi", "--to", "badenv")
         self.assertEqual(r_bad.returncode, 1)
         self.assertIn("找不到环境变量文件", r_bad.stderr)
@@ -759,9 +775,9 @@ class CliIntegrationTests(unittest.TestCase):
     def test_show_copy_when_all_others_failed_or_read_only(self) -> None:
         self.write_config({
             "members": {
-                "claude": {"kind": "claude", "cmd": [self.fake_claude], "short": "Claude"},
-                "codex": {"kind": "codex", "cmd": [self.fake_claude], "short": "GPT"},
-                "ro": {"kind": "claude", "cmd": [self.fake_claude], "short": "只读君"},
+                "claude": {"kind": "claude", "cmd": self.fake_claude_cmd, "short": "Claude"},
+                "codex": {"kind": "codex", "cmd": self.fake_claude_cmd, "short": "GPT"},
+                "ro": {"kind": "claude", "cmd": self.fake_claude_cmd, "short": "只读君"},
             },
             "tested": {
                 "claude": {"at": "2026-12-10", "answers": True, "writes": True},
@@ -779,8 +795,8 @@ class CliIntegrationTests(unittest.TestCase):
         # Now only failed other member
         self.write_config({
             "members": {
-                "claude": {"kind": "claude", "cmd": [self.fake_claude], "short": "Claude"},
-                "codex": {"kind": "codex", "cmd": [self.fake_claude], "short": "GPT"},
+                "claude": {"kind": "claude", "cmd": self.fake_claude_cmd, "short": "Claude"},
+                "codex": {"kind": "codex", "cmd": self.fake_claude_cmd, "short": "GPT"},
             },
             "tested": {
                 "claude": {"at": "2026-12-10", "answers": True, "writes": True},
@@ -797,8 +813,8 @@ class CliIntegrationTests(unittest.TestCase):
     def test_on_demand_run_without_prior_test_records_answers_and_shows_login_on_auth_fail(self) -> None:
         self.write_config({
             "members": {
-                "claude": {"kind": "claude", "cmd": [self.fake_claude], "short": "Claude"},
-                "codex": {"kind": "claude", "cmd": [self.fake_claude], "short": "GPT", "login": ["login"]},
+                "claude": {"kind": "claude", "cmd": self.fake_claude_cmd, "short": "Claude"},
+                "codex": {"kind": "claude", "cmd": self.fake_claude_cmd, "short": "GPT", "login": ["login"]},
             },
             "tested": {},
             "scenes": {},
@@ -829,14 +845,14 @@ class CliIntegrationTests(unittest.TestCase):
 
     def test_show_summarizes_many_members_and_uses_friendly_onboarding_copy(self) -> None:
         members = {
-            "claude": {"kind": "claude", "cmd": [self.fake_claude], "short": "Claude"},
-            "codex": {"kind": "codex", "cmd": [self.fake_claude], "short": "GPT"},
-            "antigravity": {"kind": "agy", "cmd": [self.fake_claude], "short": "Gemini"},
-            "gemini": {"kind": "acp", "cmd": [self.fake_claude], "short": "Gemini CLI"},
-            "kimi": {"kind": "acp", "cmd": [self.fake_claude], "short": "Kimi Code"},
-            "qwen": {"kind": "acp", "cmd": [self.fake_claude], "short": "通义千问"},
-            "dsh": {"kind": "acp", "cmd": [self.fake_claude], "short": "DeepSeek"},
-            "zcode": {"kind": "zcode", "cmd": [self.fake_claude], "short": "ZCode"},
+            "claude": {"kind": "claude", "cmd": self.fake_claude_cmd, "short": "Claude"},
+            "codex": {"kind": "codex", "cmd": self.fake_claude_cmd, "short": "GPT"},
+            "antigravity": {"kind": "agy", "cmd": self.fake_claude_cmd, "short": "Gemini"},
+            "gemini": {"kind": "acp", "cmd": self.fake_claude_cmd, "short": "Gemini CLI"},
+            "kimi": {"kind": "acp", "cmd": self.fake_claude_cmd, "short": "Kimi Code"},
+            "qwen": {"kind": "acp", "cmd": self.fake_claude_cmd, "short": "通义千问"},
+            "dsh": {"kind": "acp", "cmd": self.fake_claude_cmd, "short": "DeepSeek"},
+            "zcode": {"kind": "zcode", "cmd": self.fake_claude_cmd, "short": "ZCode"},
         }
         self.write_config({"members": members, "tested": {}, "scenes": {}})
         res = self.run_cast("show", "--me", "claude")
@@ -849,6 +865,32 @@ class CliIntegrationTests(unittest.TestCase):
         self.assertIn("玩得开心", user_section)
         for forbidden in ("额度", "全测一遍", "发给那一家", "这一家", "那一家", "别家"):
             self.assertNotIn(forbidden, user_section)
+
+    def test_windows_launcher_normalization_and_prompt_spill(self) -> None:
+        old_name = os.name
+        try:
+            os.name = "nt"
+            cjs_cmd = cast._normalize_launch_cmd([str(self.root / "zcode.cjs"), "--json"])
+            self.assertIn("node", os.path.basename(cjs_cmd[0]).lower())
+            self.assertTrue(cjs_cmd[1].endswith("zcode.cjs"))
+
+            ps1 = self.root / "tool.ps1"
+            cmd_sib = self.root / "tool.cmd"
+            ps1.write_text("", encoding="utf-8")
+            cmd_sib.write_text("", encoding="utf-8")
+            self.assertEqual(cast._normalize_launch_cmd([str(ps1), "x"]), [str(cmd_sib), "x"])
+
+            cli_prompt, temp_path = cast._prepare_cli_prompt("line1\nline2", [str(cmd_sib)])
+        finally:
+            os.name = old_name
+        self.assertIsNotNone(temp_path)
+        assert temp_path is not None
+        try:
+            self.assertIn(temp_path, cli_prompt)
+            self.assertEqual(Path(temp_path).read_text(encoding="utf-8"), "line1\nline2")
+        finally:
+            if os.path.exists(temp_path):
+                os.remove(temp_path)
 
 
 if __name__ == "__main__":
