@@ -26,7 +26,7 @@
 
 | 名字 | 一句话 | 讲解 |
 |---|---|---|
-| 🎭 [**agent-cast（多模型协作）**](#-agent-cast多模型协作) | 让你正在用的 AI 助手，需要时去找电脑上装的另一家 AI 一起出方案、看方案、派活、审改动 | [详细说明](./agent-cast/README.md) |
+| 🎭 [**agent-cast（多模型协作）**](#-agent-cast多模型协作) | 让你正在用的 AI 助手，随时叫电脑上装的其他 AI 过来一起出方案、看方案、干活、审改动 | [详细说明](./agent-cast/README.md) |
 | 🧭 [**leader（领导）**](#-leader领导) | 帮你把一句模糊的想法定义成一个清晰的**目标**，让 AI 拿着自己跑几个小时到完成 | — |
 | 💽 [**storage-analyzer（清理垃圾）**](#-storage-analyzer清理垃圾) | 一句话扫描 Mac / Windows / Linux 整机磁盘，三色分级给清理决策，网页上一键移废纸篓 | [公众号文章](https://mp.weixin.qq.com/s/NyOMIlOD986OC4SI9vmxlA) |
 | 🔥 [**aihot（AI HOT 资讯查询）**](#-aihotai-hot-资讯查询) | 让 Agent 用一句话拿到 aihot.news 每天的 AI HOT 日报和全部 AI 动态，无需 API Key | [aihot.news](https://aihot.news) |
@@ -102,31 +102,31 @@ codex plugin add khazix-skills@khazix-skills
 
 ### 🎭 agent-cast（多模型协作）
 
-> *"别让一家模型自己写、自己审、自己拍板。把另一家叫过来挑毛病，主意还是你手上的助手拿。"*
+> *"别让一个模型自己写、自己审、自己拍板。需要时叫另一个模型过来配合，最终决定权还在你正在用的主助手手里。"*
 
-让你正在用的 AI 助手，需要时去找你电脑上装的另一家 AI 帮忙：一起独立出方案、当顾问挑毛病、分一块独立目录给它做、或者审完改动再交差。你只管开口，找谁、怎么交代、回来怎么核实，全由手上的主助手办妥。
+让你正在用的 AI 编程助手，随时调用电脑上装的其他 AI 工具过来配合：一起独立出方案、帮忙挑毛病、接一块活在独立目录里写，或者改完代码审一遍。你只管开口，找谁、怎么交代、回来怎么核实，主助手自己会办妥。
 
-**你可以这样说**
+**平时怎么用**
 
-- “这个方案也让 Gemini 出一份”：它不看手上的方案，自己另写一份；你的助手对照核实后合出一份给你
-- “请 GPT 看看我的方案”：它当顾问核对事实、指出风险、说说换它会怎么做
-- “这块派给 GPT 做”：主助手另备一份独立副本给它做，不碰当前文件，验收没问题再合回来
-- “让 GPT 审一下刚才的改动”：自动附上未提交改动和新建文件，按高、中、低列出问题，主助手逐条回代码核实后再处理
-- “问问 Gemini 怎么看”：卡壳或拿不准时听听另一家的想法；点两家就两家同时看、互不干扰
+- “这个方案也让 Gemini 独立出一份”：各出各的思路，主助手核对完合出一份给你
+- “让 GPT 看看我的方案”：帮忙查查漏洞和风险，说说换它会怎么做
+- “这块交给 Codex 来做”：给它一个干净的独立副本干活，不碰当前文件，验收没问题再合进来
+- “让 GPT 审一下刚才的改动”：自动带上未提交改动和新建文件，按轻重列出问题，主助手回代码核实后再处理
+- “问问 Gemini 怎么看”：卡壳或拿不准时听听另一个模型的意见；点两个模型就会并行独立看、互不干扰
 
-**开箱即用，按需直用**
+**开箱即用，随时扩展**
 
-- 只需 Python 3.9+，零外部依赖。首次不到 1 秒扫描本机已装的助手（不花任何额度），用到哪家直接开始，不打扰电脑里其他没用到的助手；想全测一遍说一声就行。
-- 内置 15 家助手自动识别（2026 年 12 月 macOS 实测通过）：Codex、Claude Code、Antigravity、智谱 ZCode、OpenClaw，以及走通用 ACP 协议的 Gemini CLI、Grok Build（原 Cursor）、OpenCode、Hermes Agent、pi、DeepSeek Harness、CodeBuddy、Qwen Code、Kimi Code、MiniMax Code；没登记的也能一句话手动接进来，只装了一家也能另开全新对话自查。
-- 仅在 macOS 完整实测过，Linux 基本可用但未完整实测，Windows 暂未支持；需要被调用的那一家已在本机安装并登录（仅网页版不行）。
+- 只需 Python 3.9+，零外部依赖。首次自动扫描本机已安装的命令行工具，用到谁直接叫就行，无需提前折腾。
+- 内置 15 个工具的自动识别（2026 年 12 月于 macOS 实测通过）：Codex、Claude Code、Antigravity、智谱 ZCode、OpenClaw，以及通过 ACP 协议接入的 Gemini CLI、Grok Build（原 Cursor）、OpenCode、Hermes Agent、pi、DeepSeek Harness、CodeBuddy、Qwen Code、Kimi Code、MiniMax Code。
+- 默认设置随时能调（换模型、改思考深度、换优先顺序），也支持自定义自己的场景，或者把你自己的 Agent 接进来做二次开发。
 
-**边界与提醒**
+**几点说明**
 
-- 拿主意的始终是你手上的助手；别家意见都当线索逐条回代码核实。
-- 只读场景靠任务交代加事后比对目录，不是系统层面的硬隔离，**不要拿来审来历不明的外部代码或陌生仓库**。
-- 设置存在 `~/.config/agent-cast/`，几家助手共用一份，里面不存任何密钥。
+- 目前在 macOS 完整实测过，Linux 基本可用但未完整实测，Windows 暂未支持；被调用的工具需已在本机安装并登录（仅网页版不行）。
+- 只读场景靠任务约束加事后比对目录，不是系统级硬隔离，**不要拿来审来历不明的外部代码或陌生仓库**。
+- 配置存在 `~/.config/agent-cast/`，多个助手共用一份，里面不存任何密钥。
 
-→ [SKILL.md](./agent-cast/SKILL.md) · [详细说明](./agent-cast/README.md) · [扩展与自定场景](./agent-cast/references/extend.md)
+→ [SKILL.md](./agent-cast/SKILL.md) · [详细说明](./agent-cast/README.md) · [自定义与二次开发](./agent-cast/references/extend.md)
 
 </td></tr>
 </table>

@@ -8,7 +8,7 @@
     {
       "name": "khazix-skills",
       "description": "Seven practical skills for multi-agent collaboration, goal setting, research, writing, project closeout and storage analysis.",
-      "version": "1.4.0",
+      "version": "1.4.1",
       "source": "./",
       "strict": false,
       "skills": [

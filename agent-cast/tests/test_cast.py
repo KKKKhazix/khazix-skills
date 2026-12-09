@@ -552,7 +552,7 @@ class CliIntegrationTests(unittest.TestCase):
         o = self.run_cast("run", "ask", str(self.repo), "hi", "--to", "o", "--model", "p/m", "--effort", "high")
         self.assertEqual(o.returncode, 0, o.stderr)
         self.assertIn("exec=True;model=p/m;thinking=high;stdin=True", o.stdout)
-        self.assertIn("这一家没给会话 ID", o.stdout)
+        self.assertIn("该工具没返回会话 ID", o.stdout)
         scene_default = self.run_cast("run", "check", str(self.repo), "hi", "--to", "o")  # check asks for high by default
         self.assertIn("thinking=-;", scene_default.stdout)
         failed = self.run_cast("run", "ask", str(self.repo), "FAIL", "--to", "o")
@@ -772,9 +772,9 @@ class CliIntegrationTests(unittest.TestCase):
         })
         res = self.run_cast("show", "--me", "claude")
         self.assertEqual(res.returncode, 0, res.stderr)
-        self.assertIn("可以找这几家帮忙：只读君", res.stdout)
-        self.assertIn("暂时写不了文件", res.stdout)
-        self.assertIn("GPT这次没试通", res.stdout)
+        self.assertIn("现在可以直接叫来配合的有：只读君", res.stdout)
+        self.assertIn("暂时改不了文件", res.stdout)
+        self.assertIn("GPT 上次测试没跑通", res.stdout)
 
         # Now only failed other member
         self.write_config({
@@ -790,8 +790,8 @@ class CliIntegrationTests(unittest.TestCase):
         })
         res2 = self.run_cast("show", "--me", "claude")
         self.assertEqual(res2.returncode, 0, res2.stderr)
-        self.assertNotIn("只有Claude这一家", res2.stdout)
-        self.assertIn("还装了GPT", res2.stdout)
+        self.assertNotIn("只装了 Claude", res2.stdout)
+        self.assertIn("还装了 GPT", res2.stdout)
         self.assertNotIn("由别家顶上", res2.stdout)
 
     def test_on_demand_run_without_prior_test_records_answers_and_shows_login_on_auth_fail(self) -> None:
@@ -803,10 +803,10 @@ class CliIntegrationTests(unittest.TestCase):
             "tested": {},
             "scenes": {},
         })
-        # Fresh show mentions on-demand usage without requiring upfront full test
+        # Fresh show notes untested members in internal guidance without nagging users to run upfront tests
         s1 = self.run_cast("show", "--me", "claude")
         self.assertEqual(s1.returncode, 0, s1.stderr)
-        self.assertIn("用到哪家直接就开始", s1.stdout)
+        self.assertIn("还没用过（直接用就行，不用提前测试）", s1.stdout)
 
         # Direct run on untested member succeeds and records answers=True while keeping work scene usable
         r_ok = self.run_cast("run", "ask", str(self.repo), "ping", "--to", "codex", extra_env={"MOCK_MODE": "ok"})
@@ -816,16 +816,39 @@ class CliIntegrationTests(unittest.TestCase):
         self.assertNotIn("writes", cfg["tested"]["codex"])
         self.assertTrue(cast.usable(cfg, "codex", cast.scene_of("work")))
 
-        # Show reflects "已用过，正常" and no longer shows the untested prompt for codex
+        # Show reflects "已用过，正常" and no longer marks codex as untested
         s2 = self.run_cast("show", "--me", "claude")
         self.assertIn("已用过，正常", s2.stdout)
-        self.assertNotIn("用到哪家直接就开始", s2.stdout)
+        self.assertNotIn("成员 codex：codex。还没用过", s2.stdout)
 
         # Auth error on direct run immediately surfaces login command
         r_auth = self.run_cast("run", "ask", str(self.repo), "ping", "--to", "codex", extra_env={"MOCK_MODE": "fail_error"})
         self.assertEqual(r_auth.returncode, 2)
         self.assertIn("登录命令是", r_auth.stderr)
         self.assertIn("login", r_auth.stderr)
+
+    def test_show_summarizes_many_members_and_uses_friendly_onboarding_copy(self) -> None:
+        members = {
+            "claude": {"kind": "claude", "cmd": [self.fake_claude], "short": "Claude"},
+            "codex": {"kind": "codex", "cmd": [self.fake_claude], "short": "GPT"},
+            "antigravity": {"kind": "agy", "cmd": [self.fake_claude], "short": "Gemini"},
+            "gemini": {"kind": "acp", "cmd": [self.fake_claude], "short": "Gemini CLI"},
+            "kimi": {"kind": "acp", "cmd": [self.fake_claude], "short": "Kimi Code"},
+            "qwen": {"kind": "acp", "cmd": [self.fake_claude], "short": "通义千问"},
+            "dsh": {"kind": "acp", "cmd": [self.fake_claude], "short": "DeepSeek"},
+            "zcode": {"kind": "zcode", "cmd": [self.fake_claude], "short": "ZCode"},
+        }
+        self.write_config({"members": members, "tested": {}, "scenes": {}})
+        res = self.run_cast("show", "--me", "claude")
+        self.assertEqual(res.returncode, 0, res.stderr)
+        user_section = res.stdout.split("【给你自己看的】", 1)[0]
+        self.assertIn("GPT、Gemini、Gemini CLI，另外还有 Kimi Code、通义千问、DeepSeek 等 4 个（共 7 个）", user_section)
+        self.assertIn("默认设置", user_section)
+        self.assertIn("自定义新场景", user_section)
+        self.assertIn("二次开发", user_section)
+        self.assertIn("玩得开心", user_section)
+        for forbidden in ("额度", "全测一遍", "发给那一家", "这一家", "那一家", "别家"):
+            self.assertNotIn(forbidden, user_section)
 
 
 if __name__ == "__main__":
