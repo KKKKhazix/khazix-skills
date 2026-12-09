@@ -78,7 +78,7 @@ mkdir -p ~/.gemini/config/skills && ln -sfn ~/.agents/skills/agent-cast ~/.gemin
 - **直接调用命令行**：Codex、Claude Code、Antigravity、智谱 ZCode（需先装好桌面应用）、OpenClaw（每次新开一轮，不支持续聊）
 - **通过 ACP 协议接入**（内置轻量客户端）：Gemini CLI、Grok Build（原 Cursor）、OpenCode、Hermes Agent、pi（需另装 `pi-acp`）、DeepSeek Harness、CodeBuddy、Qwen Code、Kimi Code、MiniMax Code
 
-目前在 macOS 上完整实测过；Linux 依赖相同、基本可用但未完整实测；Windows 暂未支持。
+目前在 macOS 上完整实测过全部 15 个工具；已做 Windows 与 Linux 跨平台适配并通过三端自动化测试（Windows 11 实机核验过扫描、启动与超时清理，各工具真机账号调用欢迎反馈；Windows 若无 `python3`，助手会自动改用 `python` 或 `py -3`）。
 
 ## 机制与边界（技术说明）
 

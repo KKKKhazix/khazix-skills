@@ -46,6 +46,11 @@ try:
 except ImportError:  # Windows
     fcntl = None  # type: ignore[assignment]
 
+try:
+    import msvcrt
+except ImportError:  # POSIX
+    msvcrt = None  # type: ignore[assignment]
+
 AgentKind = Literal["codex", "claude", "agy", "zcode", "openclaw", "acp"]
 AccessMode = Literal["read", "write"]
 EffortLevel = Literal["", "none", "low", "medium", "high", "xhigh", "max"]
@@ -131,7 +136,8 @@ MARK = "AGENT_CAST_ACTIVE"  # set for every dispatched agent, so one that finds 
 MINUTES = float(os.environ.get("AGENT_CAST_TIMEOUT", "60"))
 RETRY_COOLDOWN = float(os.environ.get("AGENT_CAST_RETRY_COOLDOWN", "300"))
 MAX_INLINE_DIFF_BYTES = 60000
-MAX_CLI_PROMPT_BYTES = 100000
+MAX_CLI_PROMPT_BYTES = 20000 if os.name == "nt" else 100000
+CMD_SPECIAL_RE = re.compile(r"[\r\n&|<>^%]")
 HEARTBEAT = float(os.environ.get("AGENT_CAST_HEARTBEAT", "60"))  # seconds between "still waiting" lines
 HOST_SESSION_VARS: tuple[str, ...] = (
     "ANTIGRAVITY_AGENT",
@@ -187,14 +193,35 @@ def lock_path() -> str:
 def state_lock() -> Iterator[None]:
     path = lock_path()
     os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
-    with open(path, "a+", encoding="utf-8") as lock_file:
+    with open(path, "a+b") as lock_file:
         if fcntl is not None:
             fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX)
+        elif msvcrt is not None:
+            lock_file.seek(0, os.SEEK_END)
+            if lock_file.tell() == 0:
+                lock_file.write(b" ")
+                lock_file.flush()
+            lock_file.seek(0)
+            deadline = time.time() + 30.0
+            while True:
+                try:
+                    msvcrt.locking(lock_file.fileno(), msvcrt.LK_NBLCK, 1)
+                    break
+                except OSError:
+                    if time.time() >= deadline:
+                        raise
+                    time.sleep(0.05)
         try:
             yield
         finally:
             if fcntl is not None:
                 fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)
+            elif msvcrt is not None:
+                try:
+                    lock_file.seek(0)
+                    msvcrt.locking(lock_file.fileno(), msvcrt.LK_UNLCK, 1)
+                except OSError:
+                    pass
 
 
 def write_json_atomic(path: str, data: Any) -> None:
@@ -207,10 +234,20 @@ def write_json_atomic(path: str, data: Any) -> None:
             f.write("\n")
             f.flush()
             os.fsync(f.fileno())
-        os.replace(tmp_path, path)
+        for attempt in range(8):
+            try:
+                os.replace(tmp_path, path)
+                break
+            except PermissionError:
+                if os.name != "nt" or attempt == 7:
+                    raise
+                time.sleep(0.05 * (attempt + 1))
     except BaseException:
         if os.path.exists(tmp_path):
-            os.remove(tmp_path)
+            try:
+                os.remove(tmp_path)
+            except OSError:
+                pass
         raise
 
 
@@ -491,7 +528,13 @@ def access_policy(scene: SceneSpec) -> str:
 
 def _collect_untracked_diffs(folder: str, git_base: list[str]) -> str:
     """Build unified diffs for newly created untracked files so review never silently misses them."""
-    listed = subprocess.run(git_base + ["ls-files", "--others", "--exclude-standard", "-z"], capture_output=True, text=True)
+    listed = subprocess.run(
+        git_base + ["ls-files", "--others", "--exclude-standard", "-z"],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+    )
     if listed.returncode != 0 or not listed.stdout:
         return ""
     chunks: list[str] = []
@@ -510,6 +553,7 @@ def _collect_untracked_diffs(folder: str, git_base: list[str]) -> str:
             git_base + ["diff", "--no-index", "--", os.devnull, rel],
             capture_output=True,
             text=True,
+            encoding="utf-8",
             errors="replace",
         )
         if diff_proc.stdout.strip():
@@ -525,7 +569,7 @@ def collect_diff(folder: str, task: str, diff_base: Optional[str]) -> tuple[str,
     git_base = ["git", "--no-optional-locks", "-C", folder, "-c", "core.quotePath=false"]
     if diff_base is not None:
         spec = ["diff", "HEAD"] if diff_base == "HEAD" else ["diff", f"{diff_base}...HEAD"]
-        proc = subprocess.run(git_base + spec, capture_output=True, text=True)
+        proc = subprocess.run(git_base + spec, capture_output=True, text=True, encoding="utf-8", errors="replace")
         if proc.returncode != 0:
             raise Fail(f"导出 diff 失败（git {' '.join(spec)}）：{proc.stderr.strip()[:200]}", 1)
         combined = proc.stdout.rstrip()
@@ -541,7 +585,7 @@ def collect_diff(folder: str, task: str, diff_base: Optional[str]) -> tuple[str,
     has_diff_ref = bool(re.search(r"diff --git|^@@ |\.(?:diff|patch)\b", task, re.M))
     if has_diff_ref:
         return "", None
-    proc = subprocess.run(git_base + ["diff", "HEAD"], capture_output=True, text=True)
+    proc = subprocess.run(git_base + ["diff", "HEAD"], capture_output=True, text=True, encoding="utf-8", errors="replace")
     tracked = proc.stdout.rstrip() if proc.returncode == 0 else ""
     untracked = _collect_untracked_diffs(folder, git_base) if proc.returncode == 0 else ""
     combined = (tracked + "\n" + untracked).strip() if tracked and untracked else (tracked or untracked)
@@ -619,9 +663,9 @@ def snapshot(folder: str) -> tuple[str, dict[str, tuple[str, Optional[tuple[int,
             return None
 
     git = ["git", "--no-optional-locks", "-C", folder, "-c", "core.quotePath=false"]  # plain `git status` rewrites the index
-    listed = subprocess.run(git + ["status", "--porcelain", "-uall", "-z"], capture_output=True, text=True)
+    listed = subprocess.run(git + ["status", "--porcelain", "-uall", "-z"], capture_output=True, text=True, encoding="utf-8", errors="replace")
     if listed.returncode == 0:
-        head = subprocess.run(git + ["rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
+        head = subprocess.run(git + ["rev-parse", "HEAD"], capture_output=True, text=True, encoding="utf-8", errors="replace").stdout.strip()
         entries: dict[str, tuple[str, Optional[tuple[int, int]]]] = {}
         tokens = listed.stdout.split("\0")
         idx = 0
@@ -663,6 +707,9 @@ def environment(member: MemberConfig) -> dict[str, str]:
     for var in HOST_SESSION_VARS:
         env.pop(var, None)
     env[MARK] = "1"
+    if os.name == "nt":
+        env.setdefault("PYTHONUTF8", "1")
+        env.setdefault("PYTHONIOENCODING", "utf-8")
     if member.get("env_file"):
         env_path = os.path.expanduser(member["env_file"])
         if not os.path.isfile(env_path):
@@ -760,14 +807,51 @@ def _extract_json_object(text: str) -> dict[str, Any]:
         pos = idx
 
 
+def _format_cmd(parts: list[str]) -> str:
+    return subprocess.list2cmdline(parts) if os.name == "nt" else shlex.join(parts)
+
+
+def _normalize_launch_cmd(args: list[str]) -> list[str]:
+    """Adapt script wrappers on Windows (`.cjs`/`.js` via node, `.ps1` via sibling `.cmd` or PowerShell)."""
+    if os.name != "nt" or not args:
+        return args
+    prog = args[0]
+    resolved = shutil.which(prog) if not os.path.isfile(prog) else prog
+    target = resolved or prog
+    low = target.lower()
+    if low.endswith((".cjs", ".mjs", ".js")):
+        return [shutil.which("node") or "node", target, *args[1:]]
+    if low.endswith(".ps1"):
+        cmd_sibling = target[:-4] + ".cmd"
+        if os.path.isfile(cmd_sibling):
+            return [cmd_sibling, *args[1:]]
+        return ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", target, *args[1:]]
+    return [target, *args[1:]]
+
+
 def _terminate_process(proc: subprocess.Popen[str]) -> None:
     if proc.poll() is not None:
         return
+    if os.name == "nt":
+        try:
+            subprocess.run(
+                ["taskkill", "/T", "/F", "/PID", str(proc.pid)],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=10,
+            )
+        except OSError:
+            try:
+                proc.kill()
+            except OSError:
+                pass
+        try:
+            proc.wait(3)
+        except subprocess.TimeoutExpired:
+            pass
+        return
     try:
-        if os.name == "posix":
-            os.killpg(proc.pid, signal.SIGTERM)
-        else:
-            proc.terminate()
+        os.killpg(proc.pid, signal.SIGTERM)
     except OSError:
         try:
             proc.terminate()
@@ -779,10 +863,7 @@ def _terminate_process(proc: subprocess.Popen[str]) -> None:
     except subprocess.TimeoutExpired:
         pass
     try:
-        if os.name == "posix":
-            os.killpg(proc.pid, signal.SIGKILL)
-        else:
-            proc.kill()
+        os.killpg(proc.pid, signal.SIGKILL)
     except OSError:
         try:
             proc.kill()
@@ -803,9 +884,10 @@ def _run_subprocess(
     stderr: TextIO,
     timeout: float,
 ) -> tuple[int, str]:
+    launch = _normalize_launch_cmd(args)
     try:
         proc = subprocess.Popen(
-            args,
+            launch,
             cwd=cwd,
             env=env,
             stdin=subprocess.PIPE if stdin_data is not None else subprocess.DEVNULL,
@@ -817,7 +899,7 @@ def _run_subprocess(
             start_new_session=(os.name == "posix"),
         )
     except OSError as err:
-        if err.errno == errno.E2BIG:
+        if err.errno == errno.E2BIG or getattr(err, "winerror", None) == 206:
             raise Fail("任务内容超过系统单条命令的长度上限，请精简任务后再试", 1)
         raise
     try:
@@ -828,9 +910,14 @@ def _run_subprocess(
         raise
 
 
-def _prepare_cli_prompt(prompt: str) -> tuple[str, Optional[str]]:
-    """Keep CLI-argument prompts well below OS argument length limits by spilling huge prompts to a private temp file."""
-    if len(prompt.encode("utf-8")) <= MAX_CLI_PROMPT_BYTES:
+def _prepare_cli_prompt(prompt: str, cmd: Optional[list[str]] = None) -> tuple[str, Optional[str]]:
+    """Keep CLI-argument prompts below OS limits and avoid Windows .cmd/.bat newline/metacharacter truncation."""
+    needs_file = len(prompt.encode("utf-8")) > MAX_CLI_PROMPT_BYTES
+    if not needs_file and os.name == "nt" and cmd:
+        target = _normalize_launch_cmd(cmd)[0].lower()
+        if target.endswith((".cmd", ".bat")) and CMD_SPECIAL_RE.search(prompt):
+            needs_file = True
+    if not needs_file:
         return prompt, None
     fd, path = tempfile.mkstemp(prefix="cast-prompt-", suffix=".txt")
     os.close(fd)
@@ -919,8 +1006,12 @@ def call_claude(
     if resume:
         args += ["--resume", resume]
     # The same in every scene: what it may do is said in the prompt.
-    box = {"sandbox": {"enabled": True, "autoAllowBashIfSandboxed": True}}
-    args += ["--permission-mode", "acceptEdits", "--settings", json.dumps(box)]
+    # macOS/Linux use Claude Code's built-in sandbox; Windows lacks native Seatbelt/Bubblewrap sandboxing.
+    if os.name == "nt":
+        args += ["--permission-mode", "bypassPermissions"]
+    else:
+        box = {"sandbox": {"enabled": True, "autoAllowBashIfSandboxed": True}}
+        args += ["--permission-mode", "acceptEdits", "--settings", json.dumps(box)]
     start = log.tell()
     _, stdout = _run_subprocess(
         args,
@@ -952,7 +1043,7 @@ def call_agy(
     log: TextIO,
     deadline: float,
 ) -> CallResult:
-    cli_prompt, temp_prompt = _prepare_cli_prompt(prompt or "")
+    cli_prompt, temp_prompt = _prepare_cli_prompt(prompt or "", member["cmd"])
     try:
         args = member["cmd"] + [
             "-p", cli_prompt, "--output-format", "json",
@@ -1011,7 +1102,7 @@ def call_zcode(
     builtin = os.path.join(os.path.dirname(os.path.realpath(member["cmd"][0])), "..", "config", "provider", "zcode-builtin.json")
     if "ZCODE_BUILTIN_PROVIDER_CONFIG_FILE" not in env and os.path.isfile(builtin):
         env["ZCODE_BUILTIN_PROVIDER_CONFIG_FILE"] = os.path.realpath(builtin)
-    cli_prompt, temp_prompt = _prepare_cli_prompt(prompt or "")
+    cli_prompt, temp_prompt = _prepare_cli_prompt(prompt or "", member["cmd"])
     try:
         args = member["cmd"] + ["-p", cli_prompt, "--cwd", folder, "--json"] + (["--resume", resume] if resume else [])
         start = log.tell()
@@ -1090,7 +1181,7 @@ def call_acp(
     """A minimal Agent Client Protocol client: one session, one prompt, then the agent is shut down."""
     start = log.tell()
     proc = subprocess.Popen(
-        member["cmd"],
+        _normalize_launch_cmd(member["cmd"]),
         cwd=folder,
         env=environment(member),
         stdin=subprocess.PIPE,
@@ -1324,12 +1415,15 @@ def call(
             say(f"还在等 {name}，已经 {int(time.time() - started) // 60} 分钟（最多等 {limit_min:g} 分钟），这是正常的，不用重派")
 
     threading.Thread(target=still_waiting, daemon=True).start()
+    log_start = log.tell()
     try:
         return CALL[resolved_member["kind"]](
             resolved_member, model, effort, folder, prompt, write, resume, log, time.time() + limit_min * 60.0
         )
     except subprocess.TimeoutExpired:
-        raise Fail(f"超过 {limit_min:g} 分钟没答完，已停下")
+        tail = " ".join(_log_tail(log, log_start, 240).split())
+        detail = f"（最后日志：{tail}）" if tail else ""
+        raise Fail(f"超过 {limit_min:g} 分钟没答完，已停下{detail}")
     except FileNotFoundError:
         raise Fail(f"找不到 {name} 的程序：{resolved_member['cmd'][0]}，重新跑一次 setup", 1)
     finally:
@@ -1413,7 +1507,13 @@ def setup(args: list[str]) -> None:
         if not folder or not os.path.isdir(folder):
             continue
         try:
-            programs.update(os.listdir(folder))
+            for item in os.listdir(folder):
+                if os.name == "nt":
+                    stem, ext = os.path.splitext(item)
+                    if ext.lower() in (".exe", ".cmd", ".bat", ".ps1", ".com"):
+                        programs.add(stem.lower())
+                else:
+                    programs.add(item)
         except OSError:
             continue
     known_names = {n for agent in known for n in agent["find"]} | {agent["id"] for agent in known}
@@ -1479,10 +1579,15 @@ def show(args: list[str]) -> None:
             print(f"另外有 {len(failed)} 个（比如 {sample}）上次测试没跑通，暂时会跳过，修好或登录后随时能用。（具体原因见下面成员列表。）")
         else:
             print(f"{'、'.join(short[n] for n in failed)} 上次测试没跑通，暂时会跳过。（照实告诉用户下面列表里的原话原因和修法，别一律说成没登录。）")
-    print("平时想让别的模型配合，直接开口就行：")
-    for scene in scenes:
-        if scene["say"] and orders[scene["id"]]:
-            print(f"- “{scene['say'].format(who=short[orders[scene['id']][0]])}”：{scene['gist']}")
+    say_lines = [
+        f"- “{scene['say'].format(who=short[orders[scene['id']][0]])}”：{scene['gist']}"
+        for scene in scenes
+        if scene["say"] and orders[scene["id"]]
+    ]
+    if say_lines:
+        print("平时想让别的模型配合，直接开口就行：")
+        for line in say_lines:
+            print(line)
     print("点名找谁、或者同时叫两个模型一起看都行；没点名就按上面的默认安排来。")
     print("默认设置随时都能调，比如换默认模型、改思考深度，也可以按自己的习惯自定义新场景。如果你有自己写的或惯用的 Agent，也很方便接进来做二次开发。")
     print("玩得开心！")
@@ -1510,7 +1615,7 @@ def show(args: list[str]) -> None:
             print(f"  没过时它的原话：{t['why']}")
         if t and not t.get("answers") and m.get("login"):
             print(
-                f"  要是没登录，登录命令是：{shlex.join([newest(m['cmd'][0]) or m['cmd'][0]] + m['login'])}。"
+                f"  要是没登录，登录命令是：{_format_cmd([newest(m['cmd'][0]) or m['cmd'][0]] + m['login'])}。"
                 "能替用户在终端里打开就打开，登录那一步只能用户自己做。"
             )
     for scene in scenes:
@@ -1621,7 +1726,7 @@ def models(args: list[str]) -> None:
     if member["kind"] == "agy":
         print("这个工具的模型名自带思考深度（结尾的 low、medium、high、xhigh）：")
         try:
-            subprocess.run([program, "models"], env=environment(member), timeout=60)
+            subprocess.run(_normalize_launch_cmd([program, "models"]), env=environment(member), timeout=60)
         except FileNotFoundError:
             raise Fail(f"找不到 {args[0]} 的程序：{program}，重新跑一次 setup", 1)
         except subprocess.TimeoutExpired:
@@ -1849,7 +1954,7 @@ def run(args: list[str]) -> None:
                     note_failure(name, str(err))
                     m_info = config["members"][name]
                     if AUTH_ERROR_RE.search(str(err)) and m_info.get("login"):
-                        login_cmd = shlex.join([newest(m_info["cmd"][0]) or m_info["cmd"][0]] + m_info["login"])
+                        login_cmd = _format_cmd([newest(m_info["cmd"][0]) or m_info["cmd"][0]] + m_info["login"])
                         say(f"看起来 {name} 还没登录，登录命令是：{login_cmd}（登录那一步只能用户自己做）")
                     if not explicit_to and fallbacks:
                         say(f"不要对 {name} 连着重试；未点名可改用下一顺位：--to {fallbacks[0]}")
@@ -1921,7 +2026,12 @@ COMMANDS: dict[str, Callable[[list[str]], None]] = {
 def main() -> None:
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
     args = sys.argv[1:]
-    sys.stdout.reconfigure(line_buffering=True)  # type: ignore[union-attr]
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            try:
+                stream.reconfigure(encoding="utf-8", errors="replace", line_buffering=True)  # type: ignore[union-attr]
+            except (OSError, ValueError):
+                pass
     if not args or args[0] not in COMMANDS:
         print(f"agent-cast {VERSION}\n\n{(__doc__ or '').strip()}", file=sys.stderr)
         sys.exit(1)
@@ -1939,7 +2049,10 @@ def main() -> None:
         say("像是你自己被关在沙箱里：另一家助手要联网、要写它自己的数据目录，这条命令得申请在沙箱外运行。")
         sys.exit(2)
     except BrokenPipeError:
-        os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
+        try:
+            os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
+        except OSError:
+            pass
 
 
 if __name__ == "__main__":

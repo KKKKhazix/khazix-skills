@@ -122,7 +122,7 @@ codex plugin add khazix-skills@khazix-skills
 
 **几点说明**
 
-- 目前在 macOS 完整实测过，Linux 基本可用但未完整实测，Windows 暂未支持；被调用的工具需已在本机安装并登录（仅网页版不行）。
+- 支持 macOS / Linux / Windows（Python 3.9+）：macOS 已完整实测 15 个工具，Windows 与 Linux 已做跨平台适配并通过三端自动化测试；被调用的工具需已在本机安装并登录（仅网页版不行）。
 - 只读场景靠任务约束加事后比对目录，不是系统级硬隔离，**不要拿来审来历不明的外部代码或陌生仓库**。
 - 配置存在 `~/.config/agent-cast/`，多个助手共用一份，里面不存任何密钥。
 
