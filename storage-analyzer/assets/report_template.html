@@ -355,7 +355,7 @@ function doBatch(btn, mode){
         w.querySelectorAll('.del-btn.trash,.del-btn.danger').forEach(b=>b.remove());
     });
     if(res.ok){
-      status.textContent = mode==='rm' ? `✓ 已删除 ${completed.length} 项` : `✓ 已移 ${completed.length} 项到废纸篓`;
+      status.textContent = (mode==='rm' ? `✓ 已删除 ${completed.length} 项` : `✓ 已移 ${completed.length} 项到废纸篓`) + measuredText(res, mode);
       status.className='del-status sec-status ok';
       secActions.querySelectorAll('.del-btn').forEach(b=>b.remove());
     } else { status.textContent=`已处理 ${(res.done || []).length} 个路径；`+(res.error||'失败'); status.className='del-status sec-status err'; }
@@ -377,6 +377,17 @@ function delBlock(it){
   </div>`;
 }
 
+function fmtFreedKb(kb){
+  const v = Math.abs(kb);
+  const s = v>=1048576 ? (v/1048576).toFixed(1)+' GiB' : v>=1024 ? (v/1024).toFixed(1)+' MiB' : v+' KB';
+  return (kb<0?'−':'+')+s;
+}
+function measuredText(res, mode){
+  if(typeof res.measured_freed_kb !== 'number') return '';
+  if(mode!=='rm') return '（实测：废纸篓未清空前 df 不变，清空后才释放）';
+  if(res.measured_freed_kb<0) return `（实测 ${fmtFreedKb(res.measured_freed_kb)}：后台有其他写入，净释放以磁盘统计为准）`;
+  return `（实测释放 ${fmtFreedKb(res.measured_freed_kb)}）`;
+}
 function postAction(wrap, paths, mode){
   const status = wrap.querySelector('.del-status');
   const btns = wrap.closest('.sec').querySelectorAll('.del-btn');
@@ -397,7 +408,7 @@ function doDelete(btn, mode){
     const status = wrap.querySelector('.del-status');
     remainingCleanupPaths(wrap, res.done || []);
     if(res.ok){
-      status.textContent = mode==='rm' ? '✓ 已删除（实际释放量以磁盘统计为准）' : '✓ 已移到废纸篓（回收站可恢复，清空后释放空间）';
+      status.textContent = (mode==='rm' ? '✓ 已删除' : '✓ 已移到废纸篓（回收站可恢复，清空后释放空间）') + measuredText(res, mode);
       status.className='del-status ok';
       wrap.querySelectorAll('.del-btn.trash,.del-btn.danger').forEach(b=>b.remove());
       // 折叠状态下也能看到：标题行打上徽标 + 整行变灰

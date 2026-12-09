@@ -33,18 +33,18 @@ assert.equal(individual.disabled, true);
 const fs = require('node:fs');
 const assert = require('node:assert/strict');
 const html = fs.readFileSync(process.argv[1], 'utf8');
-const source = html.slice(html.indexOf('function doDelete('), html.indexOf('function doOpen('));
+const source = html.slice(html.indexOf('function fmtFreedKb('), html.indexOf('function doOpen('));
 const status = {}, item = {classList: {add() {}}, querySelector() {return null;}};
 const wrap = {dataset: {paths: btoa(JSON.stringify(['/first', '/second']))},
   querySelector: () => status, querySelectorAll: () => [], closest: () => item};
 const button = {closest: () => wrap};
 global.confirm = () => true;
 const calls = [];
+eval(source);
 global.postAction = async (_, paths) => {
   calls.push(paths);
   return calls.length === 1 ? {ok: false, done: ['/first'], error: 'second failed'} : {ok: true, done: paths};
 };
-eval(source);
 (async () => {
   doDelete(button, 'trash');
   await new Promise(resolve => setImmediate(resolve));

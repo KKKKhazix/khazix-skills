@@ -36,7 +36,7 @@ python3 "$STORAGE_SKILL_DIR/scripts/scan.py" > storage_scan.json
 ```
 
 `scan.py` 自动识别系统（`sys.platform`）：
-- **macOS**：通过 `stat` + `diskutil apfs list` 自动发现 APFS 容器动态边界、物理总容量、空闲容量及所有卷角色（Data 卷、Preboot、只读系统快照、VM 交换、Recovery），多线程并发扫描 home、library、caches、containers、group_containers、app_support、applications、downloads、dev_caches，并自适应下钻 `home_subdirs`（~/.local/share、~/.config/colima 等）与 `system_storage`（TeX Live、命令行工具、AssetsV2、Chrome CoW 代码签名克隆集群等），自动聚类 CoW 克隆目录。算大小用 `du -x`（不跨卷）；挂载点会被跳过并写进 `warnings`，例如 Xcode 的 `~/Library/Developer/CoreDevice/DeviceFS`：它是模拟器/设备文件系统的虚拟挂载，显示几十 GB 但不占本盘空间，不要当成清理项。二次深入查看时同样用 `du -x`。
+- **macOS**：通过 `stat` + `diskutil apfs list` 自动发现 APFS 容器动态边界、物理总容量、空闲容量及所有卷角色（Data 卷、Preboot、只读系统快照、VM 交换、Recovery），多线程并发扫描 home、library、caches、containers、group_containers、app_support、applications、downloads、dev_caches，并自适应下钻 `home_subdirs`（~/.local/share、~/.config/colima 等）与 `system_storage`（TeX Live、命令行工具、AssetsV2、Chrome CoW 代码签名克隆集群等）与 `var_folders`（本机用户 Darwin 临时区 `…/<hash>/{T,C,X}`：X 聚类 CoW 克隆，T 是构建工具与自动化脚本的临时转储，可能有活跃进程在用），自动聚类 CoW 克隆目录。算大小用 `du -x`（不跨卷）；挂载点会被跳过并写进 `warnings`，例如 Xcode 的 `~/Library/Developer/CoreDevice/DeviceFS`：它是模拟器/设备文件系统的虚拟挂载，显示几十 GB 但不占本盘空间，不要当成清理项。二次深入查看时同样用 `du -x`。
 - **Windows**：扫 user_profile、appdata_local、appdata_roaming、temp、downloads、program_files(_x86)、dev_caches，用 `os.scandir` 算大小；`system.disks` 含所有盘符。
 - **Linux**：扫 home、`.cache`、`.local/share`、downloads、`/var`、`/tmp`、dev_caches（pip/uv/cargo/npm/go/docker/snap 等），用 `du` 算大小，不跳过挂载点（ZFS 数据集、btrfs 子卷和本盘同池）；`system.disks` 来自 GNU `df`，按 ZFS 池或设备合并，主盘是装着 `/` 的那个（解析失败时降级为根分区信息）。
 
@@ -81,7 +81,7 @@ Windows 使用 `py -3` 或 `python`；在 PowerShell 用 `py -3 "$STORAGE_SKILL_
 ```bash
 python3 "$STORAGE_SKILL_DIR/scripts/server.py" storage_analysis.json   # 自动开浏览器，Ctrl+C 停，闲置 30 分钟自动退出
 ```
-`server.py` 起在 127.0.0.1 + 随机端口 + 随机 token。🟢 项给「移到废纸篓」(可逆) +「直接删除」(不可逆，实际释放量以磁盘统计为准)；🟡 项给「在访达打开」+（有安全子路径时）「移到废纸篓」。**安全模型——三套白名单，权限从严到宽**：`rm` 只允许绿灯 `trash_paths`；`trash` 允许绿灯+橙灯 `trash_paths`（橙灯永远不能 rm）；`open`（在文件管理器打开，非破坏性）允许上述全部 + 橙灯真实 `path`。删除请求校验整个批次，限制在用户目录内，拒绝主目录、数据根目录、链接和项目/worktree；应用安装目录仅允许打开。所有请求 Host 校验，操作请求还校验 token，每次点击浏览器先 confirm。osascript/SHFileOperationW 入废纸篓，macOS 首次弹访达自动化授权点允许即可。
+`server.py` 起在 127.0.0.1 + 随机端口 + 随机 token。🟢 项给「移到废纸篓」(可逆) +「直接删除」(不可逆)；🟡 项给「在访达打开」+（有安全子路径时）「移到废纸篓」。每个删除批次前后各取一次 `df`，响应里带 `measured_freed_kb`，页面在按钮旁显示实测释放量——注意与 du 估算区分：APFS 克隆/硬链接只共享块，删一份副本释放远小于逻辑体积，实测值才是真相；移废纸篓要清空后才释放，实测会显示 ~0；后台有其他写入时实测可能为负，如实展示即可。**安全模型——三套白名单，权限从严到宽**：`rm` 只允许绿灯 `trash_paths`；`trash` 允许绿灯+橙灯 `trash_paths`（橙灯永远不能 rm）；`open`（在文件管理器打开，非破坏性）允许上述全部 + 橙灯真实 `path`。删除请求校验整个批次，限制在用户目录内，拒绝主目录、数据根目录、链接和项目/worktree；应用安装目录仅允许打开。所有请求 Host 校验，操作请求还校验 token，每次点击浏览器先 confirm。osascript/SHFileOperationW 入废纸篓，macOS 首次弹访达自动化授权点允许即可。
 
 仅当用户明确只想要一份可分享/留存的只读文件时，才用静态模式（无删除按钮，因为 `file://` 打开的页面碰不到文件系统）：
 ```bash
