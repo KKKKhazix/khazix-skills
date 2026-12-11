@@ -4,7 +4,8 @@
   cast.py setup                               扫描这台电脑上装了哪些 AI 助手
   cast.py test [成员...] [--me <成员>]         试跑：检查能不能回答、能不能改文件，并给出引导
   cast.py show [--me <成员>]                   查看可用助手、默认场景安排和引导要点
-  cast.py reset                               清空配置和运行记录，重新开始
+  cast.py reset                               清空配置和运行记录，重新开始（账号熔断记录保留）
+  cast.py enable <成员>                        用户确认账号恢复正常后，解除这个成员的账号熔断
   cast.py set <场景> [--first <成员>] [--order a,b,c] [--for <成员> [--model M] [--effort E]]
   cast.py models <成员>                        查看这个成员可选的模型和思考深度
   cast.py member <名字> <接入方式> <启动命令...>  手动添加一个成员（接入方式：codex | claude | agy | zcode | openclaw | acp）
@@ -13,7 +14,7 @@
           [--diff <基线|HEAD>] [--model M] [--effort E] [--allow-dirty] [--force]
 
 run 先打印对方的最终回答，再打印后续处理提示，最后一行是会话 ID；进度写进日志文件，路径输出到标准错误。
-退出码：0 完成；1 调用参数有误，或被护栏拦下（目录不干净、轮数用完）；2 没拿到回答，或该成员刚失败过、未通过测试；
+退出码：0 完成；1 调用参数有误，或被护栏拦下（目录不干净、轮数用完）；2 没拿到回答，或该成员刚失败过、未通过测试、账号已熔断；
 3 执行完发现护栏被触发（先看它改了什么，再决定结果能不能用）；4 还没初始化；5 在被派出的子助手里调用。
 
 场景是带配置的 Markdown 文件（scenes/*.md，自定义的放 ~/.config/agent-cast/scenes/）。成员是一条启动命令，不是固定模型：
@@ -101,6 +102,7 @@ class Config(TypedDict):
 class RuntimeState(TypedDict):
     rounds: dict[str, int]
     failed: dict[str, dict[str, Any]]
+    disabled: dict[str, dict[str, Any]]
 
 
 class SceneSpec(TypedDict):
@@ -169,6 +171,17 @@ class Fail(Exception):
     def __init__(self, message: str, code: int = 2) -> None:
         super().__init__(message)
         self.code = code
+
+
+class AccountBlocked(Fail):
+    """The vendor says the account itself is suspended or barred: calling again only makes it worse."""
+
+
+# Only wording that blames the account itself: a plain PERMISSION_DENIED (say, for one model) wears off as a failure.
+ACCOUNT_BLOCKED_RE = re.compile(
+    r"violation of (the )?Terms|account (has been |is |was )?(suspended|disabled|banned|deactivated|terminated)",
+    re.I,
+)
 
 
 def say(message: str) -> None:
@@ -258,13 +271,21 @@ def load_state() -> RuntimeState:
             with open(path, encoding="utf-8") as f:
                 raw = json.load(f)
             if isinstance(raw, dict):
-                return {
-                    "rounds": dict(raw.get("rounds") or {}),
-                    "failed": dict(raw.get("failed") or {}),
-                }
-        except (OSError, ValueError):
-            pass
-    return {"rounds": {}, "failed": {}}
+                disabled = raw.get("disabled", {})
+                if isinstance(disabled, dict) and all(isinstance(v, dict) for v in disabled.values()):
+                    return {
+                        "rounds": dict(raw.get("rounds") or {}),
+                        "failed": dict(raw.get("failed") or {}),
+                        "disabled": disabled,
+                    }
+                why = "disabled 字段格式不对"
+            else:
+                why = "内容不是 JSON 对象"
+        except (OSError, ValueError) as error:
+            why = str(error)
+        # Read as empty, a broken file would let a suspended account be called and then be overwritten without it.
+        raise Fail(f"运行状态文件 {path} 读不出来（{why[:200]}），为免绕过账号熔断先停下：请用户检查这个文件，确认无用后删掉再试。", 2)
+    return {"rounds": {}, "failed": {}, "disabled": {}}
 
 
 def save_state(state: RuntimeState) -> None:
@@ -278,6 +299,27 @@ def note_failure(name: str, why: str) -> None:
         state = load_state()
         state["failed"][name] = {"at": time.time(), "why": why[:200]}
         save_state(state)
+
+
+def note_disabled(name: str, why: str) -> None:
+    """Unlike a failure, this does not wear off with time, --force or reset: only `enable`, run once the user has
+    checked the account, lifts it. Hammering a suspended account is what turns a review into a ban."""
+    with state_lock():
+        state = load_state()
+        state["disabled"][name] = {"at": time.time(), "why": why[:300]}
+        save_state(state)
+
+
+def disabled_note(name: str) -> Optional[dict[str, Any]]:
+    return load_state()["disabled"].get(name)
+
+
+def blocked_message(name: str, note: dict[str, Any]) -> str:
+    when = datetime.datetime.fromtimestamp(float(note.get("at", 0))).strftime("%Y-%m-%d %H:%M")
+    return (
+        f"成员 {name} 的账号在 {when} 被对方判定为停用或违规（{note.get('why', '未知原因')}），已熔断，不会再调用它。"
+        f"请把原因照实告诉用户，由用户自己去确认账号状态；用户明确说账号恢复正常后，再运行 enable {name}。"
+    )
 
 
 def note_success(name: str, session_key: str = "", round_no: int = 0) -> None:
@@ -632,13 +674,14 @@ def usable(config: Config, name: str, scene: SceneSpec) -> bool:
     return True
 
 
-def order_of(config: Config, scene: SceneSpec) -> list[str]:
+def order_of(config: Config, scene: SceneSpec, skip_blocked: bool = True) -> list[str]:
     """Who is asked for this scene, first choice first, omitting members that failed their test."""
     chosen = (config["scenes"].get(scene["id"]) or {}).get("order")
     names = chosen or [n for n in scene["prefer"] if n in config["members"]] + [
         n for n in config["members"] if n not in scene["prefer"]
     ]
-    return [n for n in names if n in config["members"] and usable(config, n, scene)]
+    blocked = load_state()["disabled"] if skip_blocked else {}
+    return [n for n in names if n in config["members"] and n not in blocked and usable(config, n, scene)]
 
 
 def how(config: Config, scene: SceneSpec, name: str, once: Optional[dict[str, str]] = None) -> tuple[str, str, bool]:
@@ -1027,7 +1070,10 @@ def call_claude(
         needs_login = bool(AUTH_ERROR_RE.search(tail))
         raise Fail(("它还没登录，请用户自己在终端里登录一次：" if needs_login else "Claude Code 没返回结果：") + (tail or "看进度日志"))
     if data.get("is_error"):
-        text = str(data.get("result") or data)[:400]
+        full = str(data.get("result") or data)
+        if ACCOUNT_BLOCKED_RE.search(full):
+            raise AccountBlocked(f"Claude Code 报账号停用：{full[:300]}")
+        text = full[:400]
         raise Fail(("它还没登录，请用户自己在终端里登录一次：" if AUTH_ERROR_RE.search(text) else "Claude Code 报错：") + text)
     return {"answer": str(data.get("result", "")), "session": str(data.get("session_id", resume or "")), "problems": []}
 
@@ -1069,12 +1115,16 @@ def call_agy(
             os.remove(temp_prompt)
     data = _extract_json_object(stdout)
     if not data:
+        said = _strip_ansi(stdout) + "\n" + _log_slice(log, start, 65536)  # agy's stderr carries no conversation text
+        hit = ACCOUNT_BLOCKED_RE.search(said)
+        if hit:
+            raise AccountBlocked(f"Antigravity 账号被停用了：{said[max(0, hit.start() - 150):hit.end() + 150].strip()}")
         tail = _strip_ansi(stdout).strip()[-400:] or _log_tail(log, start)
         needs_login = bool(AUTH_ERROR_RE.search(tail))
         raise Fail(("它还没登录，请用户自己在终端里登录一次：" if needs_login else "Antigravity 没返回结果：") + (tail or "看进度日志"))
     error = str(data.get("error") or "")
-    if "violation of Terms" in error or "PERMISSION_DENIED" in error:
-        raise Fail(f"Antigravity 账号被停用了：{error[:300]}。不要重试，告诉用户。")
+    if ACCOUNT_BLOCKED_RE.search(error):
+        raise AccountBlocked(f"Antigravity 账号被停用了：{error[:300]}。不要重试，告诉用户。")
     if not str(data.get("response") or "").strip():
         tail = error[:400] or _log_tail(log, start)
         raise Fail(f"Antigravity 没给回答（{data.get('status')}）：{tail}")
@@ -1401,6 +1451,9 @@ def call(
     limit_override: Optional[float] = None,
 ) -> CallResult:
     member = config["members"][name]
+    blocked = disabled_note(name)
+    if blocked is not None:
+        raise Fail(blocked_message(name, blocked))
     model, effort, firm = how(config, scene, name, once) if scene else (member.get("model") or "", member.get("effort") or "", True)
     resolved_member: MemberConfig = dict(
         member, cmd=[newest(member["cmd"][0]) or member["cmd"][0]] + member["cmd"][1:], firm=firm
@@ -1420,6 +1473,11 @@ def call(
         return CALL[resolved_member["kind"]](
             resolved_member, model, effort, folder, prompt, write, resume, log, time.time() + limit_min * 60.0
         )
+    except Fail as err:
+        if not isinstance(err, AccountBlocked) and not ACCOUNT_BLOCKED_RE.search(str(err)):
+            raise
+        note_disabled(name, str(err))
+        raise Fail(blocked_message(name, disabled_note(name) or {"why": str(err)}))
     except subprocess.TimeoutExpired:
         tail = " ".join(_log_tail(log, log_start, 240).split())
         detail = f"（最后日志：{tail}）" if tail else ""
@@ -1552,6 +1610,9 @@ def show(args: list[str]) -> None:
     scenes = [scene_of(name) for name in scene_names()]
     orders = {scene["id"]: [n for n in order_of(config, scene) if n != me] or order_of(config, scene) for scene in scenes}
     others = [n for n in config["members"] if n != me]
+    blocked = [n for n in others if disabled_note(n) is not None]
+    only_me = not others
+    others = [n for n in others if n not in blocked]
     failed = [n for n in others if n in config["tested"] and not config["tested"][n].get("answers")]
     read_only = [
         n for n in others if n in config["tested"] and config["tested"][n].get("answers") and config["tested"][n].get("writes") is False
@@ -1560,6 +1621,8 @@ def show(args: list[str]) -> None:
     usable_others = ready + read_only
 
     print("【讲给用户听】用平时聊天的语气自然说给用户听，别照念模板、也别念命令，重点讲清楚下面几件事：")
+    if blocked:
+        print(f"{'、'.join(short[n] for n in blocked)} 的账号被对方判定为停用或违规，已熔断不再调用；请用户自己去确认账号状态，恢复后才能解除。")
     if usable_others:
         print(f"我扫了一下这台电脑，现在可以直接叫来配合的有：{_summarize_members(usable_others, short)}。")
     elif failed:
@@ -1567,10 +1630,12 @@ def show(args: list[str]) -> None:
             f"这台电脑上还装了 {'、'.join(short[n] for n in failed)}，但刚才测试没跑通；"
             f"修好之前，先用 {short.get(me or '', '我自己')} 另开一段新对话来互相检查，修好后随时就能用。"
         )
-    else:
+    elif only_me:
         print(
             f"目前这台电脑上只装了 {short.get(me or '', '我自己')}，我可以另开一段全新对话换个视角再帮你看一遍；之后装上其他 AI 命令行工具，就能直接跨模型配合。"
         )
+    else:
+        print(f"其他助手暂时都用不了，先用 {short.get(me or '', '我自己')} 另开一段新对话来互相检查。")
     if read_only:
         print(f"{'、'.join(short[n] for n in read_only)} 可以一起出方案、看方案、审改动，但暂时改不了文件，派活时会自动跳过。")
     if failed:
@@ -1608,9 +1673,14 @@ def show(args: list[str]) -> None:
             if not t.get("answers")
             else "实测没过：能回答但写不出文件（只读场景仍可用，派活会跳过）"
         )
+        blocked = disabled_note(name)
+        if blocked is not None:
+            state_str = "账号已熔断，不会被调用"
         print(
             f"- 成员 {name}{'（你自己）' if name == me else ''}：{m.get('label') or name}。{state_str}。"
         )
+        if blocked is not None:
+            print(f"  {blocked_message(name, blocked)}")
         if t and t.get("why"):
             print(f"  没过时它的原话：{t['why']}")
         if t and not t.get("answers") and m.get("login"):
@@ -1678,7 +1748,7 @@ def set_scene(args: list[str]) -> None:
             if extra["first"] == "default":
                 entry.pop("order", None)
             else:
-                entry["order"] = [extra["first"]] + [n for n in order_of(config, scene) if n != extra["first"]]
+                entry["order"] = [extra["first"]] + [n for n in order_of(config, scene, skip_blocked=False) if n != extra["first"]]
         if "model" in extra or "effort" in extra:
             if "for" not in extra:
                 raise Fail("--model 和 --effort 要跟 --for <成员> 一起用：模型名是各家自己的。", 1)
@@ -1710,17 +1780,38 @@ def reset(args: list[str]) -> None:
     cfg = config_path()
     st = state_path()
     with state_lock():
+        kept = load_state()["disabled"]
         if os.path.exists(cfg):
             os.remove(cfg)
-        if os.path.exists(st):
+        if kept:
+            save_state({"rounds": {}, "failed": {}, "disabled": kept})
+        elif os.path.exists(st):
             os.remove(st)
     print(f"设置与运行状态已清空（{cfg}）。用户自己加的场景还在。下次用会重新找一遍这台电脑上的助手。")
+    if kept:
+        print(f"账号熔断记录没有清掉（{'、'.join(kept)}）：用户确认账号恢复正常后，用 enable <成员> 逐个解除。")
+
+
+def enable(args: list[str]) -> None:
+    if len(args) != 1:
+        raise Fail("用法：enable <成员>（只在用户确认账号恢复正常后运行）", 1)
+    with state_lock():
+        state = load_state()
+        if state["disabled"].pop(args[0], None) is None:
+            print(f"{args[0]} 没有被熔断，不用解除。")
+            return
+        state["failed"].pop(args[0], None)
+        save_state(state)
+    print(f"已解除 {args[0]} 的账号熔断，下次按需调用即可。")
 
 
 def models(args: list[str]) -> None:
     config = load()
     if len(args) != 1 or args[0] not in config["members"]:
         raise Fail(f"用法：models <成员>，现有：{'、'.join(config['members'])}", 1)
+    blocked = disabled_note(args[0])
+    if blocked is not None:
+        raise Fail(blocked_message(args[0], blocked))
     member = config["members"][args[0]]
     program = newest(member["cmd"][0]) or member["cmd"][0]
     if member["kind"] == "agy":
@@ -1793,6 +1884,9 @@ def test(args: list[str]) -> None:
     probe_limit = timeout_minutes() if os.environ.get("AGENT_CAST_TIMEOUT") is not None else min(timeout_minutes(), 3.0)
 
     def probe_one(name: str) -> str:
+        blocked = disabled_note(name)
+        if blocked is not None:
+            return f"{name}：没有试跑。{blocked_message(name, blocked)}"
         if not explicit_names:
             latest = load()
             if name in latest["tested"]:
@@ -1806,6 +1900,10 @@ def test(args: list[str]) -> None:
             except Fail as error:
                 got = {"answer": "", "problems": [str(error)]}
             wrote = os.path.exists(os.path.join(folder, "probe.txt"))
+            blocked_now = disabled_note(name)
+            if blocked_now is not None:
+                shutil.rmtree(folder, ignore_errors=True)
+                return f"{name}：试跑时对方报账号停用。{blocked_message(name, blocked_now)}"
             answer_text = got["answer"].strip()
             result["answers"] = bool(answer_text)
             result["writes"] = wrote
@@ -2017,6 +2115,7 @@ COMMANDS: dict[str, Callable[[list[str]], None]] = {
     "test": test,
     "set": set_scene,
     "reset": reset,
+    "enable": enable,
     "models": models,
     "member": member,
     "run": run,

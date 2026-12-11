@@ -46,6 +46,9 @@ if mode == "slow_ok":
 if mode == "fail_error":
     print(json.dumps({"is_error": True, "result": "Please authenticate first"}))
     sys.exit(0)
+if mode == "suspended":
+    print(json.dumps({"is_error": True, "result": "x" * 500 + " Your account has been suspended."}))
+    sys.exit(0)
 if mode == "empty":
     print(json.dumps({"result": "", "session_id": "s-empty"}))
     sys.exit(0)
@@ -135,6 +138,29 @@ if "FAIL" in prompt:
     sys.exit(1)
 pick = lambda flag: args[args.index(flag) + 1] if flag in args else "-"
 print(json.dumps({"ok": True, "final": f"exec={args[:2] == ['agent', 'exec']};model={pick('--model')};thinking={pick('--thinking')};stdin={len(prompt) > 0}"}))
+"""
+
+
+FAKE_AGY_SCRIPT = r"""#!/usr/bin/env python3
+import json, os, sys
+mode = os.environ.get("MOCK_MODE")
+if mode == "banned":
+    print(json.dumps({"status": "error", "error": "PERMISSION_DENIED: This service has been disabled in this account for violation of Terms of Service."}))
+    sys.exit(1)
+if mode == "banned_raw":
+    print("Error: This service has been disabled in this account for violation of Terms of Service.", file=sys.stderr)
+    sys.exit(1)
+if mode == "model_off":
+    print(json.dumps({"status": "error", "error": "This model is disabled in this account. Select a different model."}))
+    sys.exit(1)
+if mode == "banned_stderr":
+    print("starting up...")
+    print("Error: account has been suspended for violation of Terms of Service.", file=sys.stderr)
+    sys.exit(1)
+if mode == "model_denied":
+    print(json.dumps({"status": "error", "error": "PERMISSION_DENIED: Missing permission to use this model."}))
+    sys.exit(1)
+print(json.dumps({"status": "ok", "response": "agy-ok", "conversation_id": "conv_1"}))
 """
 
 
@@ -570,6 +596,116 @@ class CliIntegrationTests(unittest.TestCase):
         failed = self.run_cast("run", "ask", str(self.repo), "FAIL", "--to", "o")
         self.assertEqual(failed.returncode, 2)
         self.assertIn("Unknown model", failed.stderr)
+
+    def ban_setup(self) -> dict:
+        agy = write_exec(self.root / "fake_agy.py", FAKE_AGY_SCRIPT)
+        ok = {"at": "2026-12-11", "answers": True, "writes": True}
+        config = {
+            "members": {
+                "g": {"kind": "agy", "cmd": [sys.executable, agy], "short": "G"},
+                "c": {"kind": "claude", "cmd": self.fake_claude_cmd, "short": "C"},
+            },
+            "tested": {"g": dict(ok), "c": dict(ok)},
+            "scenes": {"ask": {"order": ["g", "c"]}},
+        }
+        self.write_config(config)
+        return config
+
+    def state(self) -> dict:
+        return json.loads((self.cfg.parent / "state.json").read_text(encoding="utf-8"))
+
+    def test_account_ban_trips_a_breaker_that_only_enable_lifts(self) -> None:
+        self.ban_setup()
+        banned = self.run_cast("run", "ask", str(self.repo), "hi", "--to", "g", extra_env={"MOCK_MODE": "banned"})
+        self.assertEqual(banned.returncode, 2)
+        self.assertIn("已熔断", banned.stderr)
+        self.assertIn("g", self.state()["disabled"])
+
+        # Neither waiting out the cooldown, --force nor a test run lets it be called again.
+        forced = self.run_cast("run", "ask", str(self.repo), "hi", "--to", "g", "--force",
+                               extra_env={"MOCK_MODE": "ok", "AGENT_CAST_RETRY_COOLDOWN": "0"})
+        self.assertEqual(forced.returncode, 2)
+        self.assertIn("enable g", forced.stderr)
+        self.assertNotIn("agy-ok", forced.stdout)
+        probe = self.run_cast("test", "g", extra_env={"MOCK_MODE": "ok"})
+        self.assertIn("没有试跑", probe.stdout)
+        self.assertTrue(json.loads(self.cfg.read_text(encoding="utf-8"))["tested"]["g"]["answers"])
+        self.assertIn("账号已熔断", self.run_cast("show").stdout)
+
+        # Not named, the run passes over it; changing the first choice keeps it in the stored order.
+        auto = self.run_cast("run", "ask", str(self.repo), "hi", "--me", "none-of-them", extra_env={"MOCK_MODE": "ok"})
+        self.assertEqual(auto.returncode, 0, auto.stderr)
+        self.assertIn("已交给 c", auto.stderr)
+        self.assertEqual(self.run_cast("set", "ask", "--first", "c").returncode, 0)
+        self.assertEqual(json.loads(self.cfg.read_text(encoding="utf-8"))["scenes"]["ask"]["order"], ["c", "g"])
+
+        # Lifted on the same config, with no rewrite in between.
+        lifted = self.run_cast("enable", "g")
+        self.assertEqual(lifted.returncode, 0, lifted.stderr)
+        again = self.run_cast("run", "ask", str(self.repo), "hi", "--to", "g", extra_env={"MOCK_MODE": "ok"})
+        self.assertEqual(again.returncode, 0, again.stderr)
+        self.assertIn("agy-ok", again.stdout)
+        self.assertIn("没有被熔断", self.run_cast("enable", "g").stdout)
+
+    def test_ban_survives_reset_and_unreadable_state_stops_runs(self) -> None:
+        self.ban_setup()
+        self.assertEqual(self.run_cast("run", "ask", str(self.repo), "hi", "--to", "g", extra_env={"MOCK_MODE": "banned"}).returncode, 2)
+        reset = self.run_cast("reset")
+        self.assertEqual(reset.returncode, 0, reset.stderr)
+        self.assertIn("熔断记录没有清掉", reset.stdout)
+        self.assertFalse(self.cfg.exists())
+        self.assertIn("g", self.state()["disabled"])
+
+        self.ban_setup()
+        st = self.cfg.parent / "state.json"
+        st.write_text("{broken", encoding="utf-8")
+        res = self.run_cast("run", "ask", str(self.repo), "hi", "--to", "g", "--force", extra_env={"MOCK_MODE": "ok"})
+        self.assertEqual(res.returncode, 2)
+        self.assertIn("读不出来", res.stderr)
+        self.assertNotIn("agy-ok", res.stdout)
+        self.assertEqual(st.read_text(encoding="utf-8"), "{broken")
+        st.write_text('{"disabled": {"g": "x"}}', encoding="utf-8")
+        self.assertEqual(self.run_cast("run", "ask", str(self.repo), "hi", "--to", "g", "--force", extra_env={"MOCK_MODE": "ok"}).returncode, 2)
+        st.write_text('{"disabled": {"g": {}}}', encoding="utf-8")
+        empty = self.run_cast("run", "ask", str(self.repo), "hi", "--to", "g", "--force", extra_env={"MOCK_MODE": "ok"})
+        self.assertEqual(empty.returncode, 2)
+        self.assertNotIn("agy-ok", empty.stdout)
+        st.write_text('{"rounds": {}, "failed": {}}', encoding="utf-8")  # an older state file, before the breaker
+        self.assertEqual(self.run_cast("run", "ask", str(self.repo), "hi", "--to", "g", extra_env={"MOCK_MODE": "ok"}).returncode, 0)
+
+    def test_ban_first_seen_in_a_test_run_keeps_the_record(self) -> None:
+        self.ban_setup()
+        probe = self.run_cast("test", "g", extra_env={"MOCK_MODE": "banned"})
+        self.assertIn("账号停用", probe.stdout)
+        self.assertTrue(json.loads(self.cfg.read_text(encoding="utf-8"))["tested"]["g"]["writes"])
+        self.assertEqual(self.run_cast("set", "ask", "--first", "c").returncode, 0)
+        self.assertEqual(json.loads(self.cfg.read_text(encoding="utf-8"))["scenes"]["ask"]["order"], ["c", "g"])
+        self.assertEqual(self.run_cast("enable", "g").returncode, 0)
+        self.assertEqual(self.run_cast("run", "ask", str(self.repo), "hi", "--to", "g", extra_env={"MOCK_MODE": "ok"}).returncode, 0)
+
+    def test_ban_is_recognised_on_every_path_but_a_model_denial_is_not(self) -> None:
+        self.ban_setup()
+        raw = self.run_cast("run", "ask", str(self.repo), "hi", "--to", "g", extra_env={"MOCK_MODE": "banned_raw"})
+        self.assertEqual(raw.returncode, 2)
+        self.assertIn("g", self.state()["disabled"])
+        suspended = self.run_cast("run", "ask", str(self.repo), "hi", "--to", "c", extra_env={"MOCK_MODE": "suspended"})
+        self.assertEqual(suspended.returncode, 2)
+        self.assertIn("c", self.state()["disabled"])
+
+        self.assertEqual(self.run_cast("enable", "g").returncode, 0)
+        noisy = self.run_cast("run", "ask", str(self.repo), "hi", "--to", "g", "--force", extra_env={"MOCK_MODE": "banned_stderr"})
+        self.assertEqual(noisy.returncode, 2)
+        self.assertIn("g", self.state()["disabled"])
+        self.assertEqual(self.run_cast("models", "g").returncode, 2)
+        self.assertEqual(self.run_cast("enable", "g").returncode, 0)
+        for mode in ("model_off", "model_denied"):
+            off = self.run_cast("run", "ask", str(self.repo), "hi", "--to", "g", "--force", extra_env={"MOCK_MODE": mode})
+            self.assertEqual(off.returncode, 2)
+            self.assertNotIn("g", self.state()["disabled"])
+        denied = self.run_cast("run", "ask", str(self.repo), "hi", "--to", "g", extra_env={"MOCK_MODE": "model_denied"})
+        self.assertEqual(denied.returncode, 2)
+        self.assertNotIn("g", self.state()["disabled"])
+        self.assertIn("g", self.state()["failed"])
 
     def test_reset_removes_config_and_state(self) -> None:
         self.write_config({"members": {}, "tested": {}, "scenes": {}})
