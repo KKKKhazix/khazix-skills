@@ -3,7 +3,7 @@ no: 3
 name: 派活
 say: 这块交给 {who} 来做
 gist: 给它一个干净的独立副本干活，不碰你当前的文件，验收没问题再合进来
-when: 一块边界清楚、一页能说明白、你能独立验证的活，交给另一个模型做，回来你验收
+when: 一块边界清楚、一页能说明白、你能独立验证的活，交给另一个模型做，回来你验收；在 git 仓库里加 --worktree，让它在独立目录里做，不碰你当前的文件
 access: write
 effort: high
 prefer: codex claude

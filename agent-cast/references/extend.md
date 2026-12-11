@@ -84,7 +84,7 @@ python3 -m unittest discover -s tests -p 'test_agent_cast.py'
 
 可调节的环境变量：
 - `AGENT_CAST_TIMEOUT`：单轮最长等待分钟数（默认 60）
-- `AGENT_CAST_RETRY_COOLDOWN`：失败后冷却秒数（默认 300）。账号被对方判定停用或违规时不走冷却，而是持久熔断：`run`、`test` 一律拒绝，`--force` 与 `reset` 都不解除，用户确认账号恢复后运行 `cast.py enable <成员>`。接入新工具时，在它的调用函数里把这类报错抛成 `AccountBlocked` 即可接上熔断
+- `AGENT_CAST_RETRY_COOLDOWN`：失败后冷却秒数（默认 300）
 - `AGENT_CAST_HEARTBEAT`：等待期间心跳提示间隔秒数（默认 60）
 
 ## 关于接入持续集成审查

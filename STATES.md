@@ -20,7 +20,7 @@
 
 ## agent-cast 本地设置与运行状态
 
-`agent-cast/cast.py` 在用户级目录 `~/.config/agent-cast/`（可用 `AGENT_CAST_CONFIG` 覆盖）读写两份状态文件：`config.json` 存本机扫描到的成员启动命令、试跑/使用结果与场景偏好（不存密钥，密钥只通过用户自管的 `--env-file` 路径引用）；`state.json` 存会话轮数、失败冷却时间与账号熔断记录（`disabled`：对方明确判定账号停用或违规时写入，`reset` 不清除，只有 `cast.py enable <成员>` 能解除）。两者统一通过 `.cast.lock` 文件锁加临时文件原子替换写入，避免多路并发调用互相覆盖。被派出的子进程带 `AGENT_CAST_ACTIVE=1` 防递归嵌套；只读场景通过前后目录快照核对文件是否被动，但不提供系统级硬隔离。
+`agent-cast/cast.py` 在用户级目录 `~/.config/agent-cast/`（可用 `AGENT_CAST_CONFIG` 覆盖）读写两份状态文件：`config.json` 存本机扫描到的成员启动命令、试跑/使用结果与场景偏好（不存密钥，密钥只通过用户自管的 `--env-file` 路径引用）；`state.json` 存会话轮数与失败冷却时间。两者统一通过 `.cast.lock` 文件锁加临时文件原子替换写入，避免多路并发调用互相覆盖。被派出的子进程带 `AGENT_CAST_ACTIVE=1` 防递归嵌套；只读场景通过前后目录快照核对文件是否被动，但不提供系统级硬隔离。
 
 ## 没有持久业务状态的部分
 

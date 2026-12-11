@@ -4,17 +4,16 @@
   cast.py setup                               扫描这台电脑上装了哪些 AI 助手
   cast.py test [成员...] [--me <成员>]         试跑：检查能不能回答、能不能改文件，并给出引导
   cast.py show [--me <成员>]                   查看可用助手、默认场景安排和引导要点
-  cast.py reset                               清空配置和运行记录，重新开始（账号熔断记录保留）
-  cast.py enable <成员>                        用户确认账号恢复正常后，解除这个成员的账号熔断
+  cast.py reset                               清空配置和运行记录，重新开始
   cast.py set <场景> [--first <成员>] [--order a,b,c] [--for <成员> [--model M] [--effort E]]
   cast.py models <成员>                        查看这个成员可选的模型和思考深度
   cast.py member <名字> <接入方式> <启动命令...>  手动添加一个成员（接入方式：codex | claude | agy | zcode | openclaw | acp）
           [--model M] [--effort E] [--env-file F] [--family 厂商]（启动命令自带同名参数时，前面加 -- 隔开）
   cast.py run <场景> <目录> <任务，或写着任务的文件> [--to <成员>] [--me <成员>] [--resume <会话 ID>]
-          [--diff <基线|HEAD>] [--model M] [--effort E] [--allow-dirty] [--force]
+          [--diff <基线|HEAD>] [--model M] [--effort E] [--allow-dirty] [--force] [--worktree]
 
 run 先打印对方的最终回答，再打印后续处理提示，最后一行是会话 ID；进度写进日志文件，路径输出到标准错误。
-退出码：0 完成；1 调用参数有误，或被护栏拦下（目录不干净、轮数用完）；2 没拿到回答，或该成员刚失败过、未通过测试、账号已熔断；
+退出码：0 完成；1 调用参数有误，或被护栏拦下（目录不干净、轮数用完）；2 没拿到回答，或该成员刚失败过、未通过测试；
 3 执行完发现护栏被触发（先看它改了什么，再决定结果能不能用）；4 还没初始化；5 在被派出的子助手里调用。
 
 场景是带配置的 Markdown 文件（scenes/*.md，自定义的放 ~/.config/agent-cast/scenes/）。成员是一条启动命令，不是固定模型：
@@ -105,7 +104,6 @@ class Config(TypedDict):
 class RuntimeState(TypedDict):
     rounds: dict[str, int]
     failed: dict[str, dict[str, Any]]
-    disabled: dict[str, dict[str, Any]]
 
 
 class SceneSpec(TypedDict):
@@ -174,17 +172,6 @@ class Fail(Exception):
     def __init__(self, message: str, code: int = 2) -> None:
         super().__init__(message)
         self.code = code
-
-
-class AccountBlocked(Fail):
-    """The vendor says the account itself is suspended or barred: calling again only makes it worse."""
-
-
-# Only wording that blames the account itself: a plain PERMISSION_DENIED (say, for one model) wears off as a failure.
-ACCOUNT_BLOCKED_RE = re.compile(
-    r"violation of (the )?Terms|account (has been |is |was )?(suspended|disabled|banned|deactivated|terminated)",
-    re.I,
-)
 
 
 def say(message: str) -> None:
@@ -274,21 +261,13 @@ def load_state() -> RuntimeState:
             with open(path, encoding="utf-8") as f:
                 raw = json.load(f)
             if isinstance(raw, dict):
-                disabled = raw.get("disabled", {})
-                if isinstance(disabled, dict) and all(isinstance(v, dict) for v in disabled.values()):
-                    return {
-                        "rounds": dict(raw.get("rounds") or {}),
-                        "failed": dict(raw.get("failed") or {}),
-                        "disabled": disabled,
-                    }
-                why = "disabled 字段格式不对"
-            else:
-                why = "内容不是 JSON 对象"
-        except (OSError, ValueError) as error:
-            why = str(error)
-        # Read as empty, a broken file would let a suspended account be called and then be overwritten without it.
-        raise Fail(f"运行状态文件 {path} 读不出来（{why[:200]}），为免绕过账号熔断先停下：请用户检查这个文件，确认无用后删掉再试。", 2)
-    return {"rounds": {}, "failed": {}, "disabled": {}}
+                return {
+                    "rounds": dict(raw.get("rounds") or {}),
+                    "failed": dict(raw.get("failed") or {}),
+                }
+        except (OSError, ValueError):
+            pass
+    return {"rounds": {}, "failed": {}}
 
 
 def save_state(state: RuntimeState) -> None:
@@ -302,27 +281,6 @@ def note_failure(name: str, why: str) -> None:
         state = load_state()
         state["failed"][name] = {"at": time.time(), "why": why[:200]}
         save_state(state)
-
-
-def note_disabled(name: str, why: str) -> None:
-    """Unlike a failure, this does not wear off with time, --force or reset: only `enable`, run once the user has
-    checked the account, lifts it. Hammering a suspended account is what turns a review into a ban."""
-    with state_lock():
-        state = load_state()
-        state["disabled"][name] = {"at": time.time(), "why": why[:300]}
-        save_state(state)
-
-
-def disabled_note(name: str) -> Optional[dict[str, Any]]:
-    return load_state()["disabled"].get(name)
-
-
-def blocked_message(name: str, note: dict[str, Any]) -> str:
-    when = datetime.datetime.fromtimestamp(float(note.get("at", 0))).strftime("%Y-%m-%d %H:%M")
-    return (
-        f"成员 {name} 的账号在 {when} 被对方判定为停用或违规（{note.get('why', '未知原因')}），已熔断，不会再调用它。"
-        f"请把原因照实告诉用户，由用户自己去确认账号状态；用户明确说账号恢复正常后，再运行 enable {name}。"
-    )
 
 
 def note_success(name: str, session_key: str = "", round_no: int = 0) -> None:
@@ -702,7 +660,7 @@ def family_of(config: Config, name: Optional[str]) -> str:
     return _REGISTRY_FAMILIES.get(name, "")
 
 
-def order_of(config: Config, scene: SceneSpec, skip_blocked: bool = True, me: Optional[str] = None) -> list[str]:
+def order_of(config: Config, scene: SceneSpec, me: Optional[str] = None) -> list[str]:
     """Who is asked for this scene, first choice first, omitting members that failed their test.
     Left to the defaults, a member running the same vendor's models as the lead goes last: a second opinion from the
     same family of models sees the same blind spots. An order the user set is followed as written."""
@@ -711,8 +669,7 @@ def order_of(config: Config, scene: SceneSpec, skip_blocked: bool = True, me: Op
     names = chosen or [n for n in scene["prefer"] if n in config["members"]] + [
         n for n in config["members"] if n not in scene["prefer"]
     ]
-    blocked = load_state()["disabled"] if skip_blocked else {}
-    names = [n for n in names if n in config["members"] and n not in blocked and usable(config, n, scene)]
+    names = [n for n in names if n in config["members"] and usable(config, n, scene)]
     first = [n for n in names if not chosen and n == entry.get("first")]
     rest = [n for n in names if n not in first]
     mine = family_of(config, me) if not chosen else ""
@@ -772,6 +729,100 @@ def snapshot(folder: str) -> tuple[str, dict[str, tuple[str, Optional[tuple[int,
             path = os.path.relpath(os.path.join(root, name), folder)
             files[path] = ("", stat(path))
     return "", files
+
+
+def _git(folder: str, *args: str, check: bool = True, data: Optional[bytes] = None) -> subprocess.CompletedProcess[bytes]:
+    done = subprocess.run(["git", "-C", folder, *args], input=data, capture_output=True)
+    if check and done.returncode != 0:
+        raise Fail(f"git {' '.join(args[:2])} 失败：{done.stderr.decode('utf-8', 'replace').strip()[:300]}", 1)
+    return done
+
+
+class Worktree(TypedDict):
+    path: str      # the separate checkout
+    branch: str
+    base: str      # the baseline commit: HEAD plus the lead's unfinished changes
+    folder: str    # where the member works: the same subfolder of the checkout the lead asked for
+    home: str      # the lead's own checkout
+
+
+def open_worktree(folder: str, scene_id: str) -> Worktree:
+    """A separate checkout for a member to write in: HEAD plus the lead's own unfinished changes, committed there as a
+    baseline, so everything the member then does, committed or not, is its diff against that baseline."""
+    top_run = _git(folder, "rev-parse", "--show-toplevel", check=False)
+    if top_run.returncode != 0:
+        raise Fail(f"--worktree 要在 git 仓库里用，{folder} 不是", 1)
+    home = os.path.realpath(os.fsdecode(top_run.stdout.strip()))
+    sub = os.path.relpath(os.path.realpath(folder), home)
+    stamp = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
+    branch = f"cast/{scene_id}-{stamp}-{os.getpid()}"
+    path = os.path.realpath(tempfile.mkdtemp(prefix=f"cast-{scene_id}-"))
+    _git(home, "worktree", "add", "-q", "-b", branch, path, "HEAD")
+    try:
+        carried = _git(home, "diff", "--binary", "HEAD").stdout
+        if carried.strip():
+            _git(path, "apply", "--binary", "--whitespace=nowarn", data=carried)
+        copied = 0
+        for raw in _git(home, "ls-files", "--others", "--exclude-standard", "-z").stdout.split(b"\0"):
+            if not raw:
+                continue
+            rel = os.fsdecode(raw)  # names that are not UTF-8 survive the round trip
+            source, target = os.path.join(home, rel), os.path.join(path, rel)
+            os.makedirs(os.path.dirname(target), exist_ok=True)
+            if os.path.islink(source):
+                pointed = os.readlink(source)
+                inside = os.path.isabs(pointed) and os.path.realpath(pointed).startswith(home + os.sep)
+                # an absolute link into the lead's checkout would let the member write there: aim it at the same file here
+                os.symlink(os.path.join(path, os.path.relpath(os.path.realpath(pointed), home)) if inside else pointed, target)
+            elif os.path.isfile(source):
+                shutil.copy2(source, target)
+            else:
+                continue
+            copied += 1
+        if carried.strip() or copied:
+            _git(path, "add", "-A")
+            _git(path, "-c", "user.name=agent-cast", "-c", "user.email=agent-cast@localhost", "commit", "-q", "--no-verify",
+                 "-m", "agent-cast：派活前主控未提交的改动（基线）")
+            say(f"主控未提交的改动已带进独立目录作为基线（含 {copied} 个新文件）")
+        base = os.fsdecode(_git(path, "rev-parse", "HEAD").stdout.strip())
+    except BaseException:
+        drop_worktree({"path": path, "branch": branch, "base": "", "folder": path, "home": home})
+        raise
+    return {"path": path, "branch": branch, "base": base, "folder": path if sub == "." else os.path.join(path, sub), "home": home}
+
+
+def drop_worktree(wt: Worktree) -> None:
+    _git(wt["home"], "worktree", "remove", "--force", wt["path"], check=False)
+    _git(wt["home"], "branch", "-D", wt["branch"], check=False)
+    shutil.rmtree(wt["path"], ignore_errors=True)
+
+
+def worktree_report(wt: Worktree) -> str:
+    """What the member changed there against the baseline (committed or not), and the commands that finish the job."""
+    added = _git(wt["path"], "add", "-A", check=False)
+    listed = _git(wt["path"], "diff", "--cached", "--stat", wt["base"], check=False)
+    stat_text = os.fsdecode(listed.stdout).rstrip()
+    committed = os.fsdecode(_git(wt["path"], "rev-list", "--count", f"{wt['base']}..HEAD", check=False).stdout.strip())
+    path, home = wt["path"], wt["home"]
+
+    def cmd(parts: list[str]) -> str:  # cmd.exe splits on & and | outside double quotes, so quote every part there
+        return " ".join('"' + p.replace('"', '\\"') + '"' for p in parts) if os.name == "nt" else shlex.join(parts)
+
+    take = (cmd(["git", "-C", path, "add", "-A"]) + " && "
+            + cmd(["git", "-C", path, "diff", "--cached", "--binary", wt["base"]]) + " | " + cmd(["git", "-C", home, "apply"]))
+    drop = cmd(["git", "-C", home, "worktree", "remove", "--force", path]) + " && " + cmd(["git", "-C", home, "branch", "-D", wt["branch"]])
+    if added.returncode != 0 or listed.returncode != 0:
+        why = os.fsdecode((added.stderr if added.returncode else listed.stderr).strip())[:300]
+        summary = f"读不出它改了什么（git 报错：{why}）。先别清理，进去看清楚再说。\n"
+    else:
+        summary = f"它改了这些（对照派活前的基线）：\n{stat_text}\n" if stat_text else "它没有改动任何文件。\n"
+    return (
+        f"\n[独立目录] {wt['folder']}（分支 {wt['branch']}）\n"
+        + summary
+        + (f"注意：它在那里提交了 {committed} 次，以上已算进去；清理前先确认不需要这些提交。\n" if committed not in ("", "0") else "")
+        + f"验收：自己进去看 diff、重跑验证；追问时把 {wt['folder']} 当 <目录> 再 run，加 --resume 和 --allow-dirty。\n"
+        f"合回来：{take}\n用完清理：{drop}"
+    )
 
 
 def touched(
@@ -1108,10 +1159,7 @@ def call_claude(
         needs_login = bool(AUTH_ERROR_RE.search(tail))
         raise Fail(("它还没登录，请用户自己在终端里登录一次：" if needs_login else "Claude Code 没返回结果：") + (tail or "看进度日志"))
     if data.get("is_error"):
-        full = str(data.get("result") or data)
-        if ACCOUNT_BLOCKED_RE.search(full):
-            raise AccountBlocked(f"Claude Code 报账号停用：{full[:300]}")
-        text = full[:400]
+        text = str(data.get("result") or data)[:400]
         raise Fail(("它还没登录，请用户自己在终端里登录一次：" if AUTH_ERROR_RE.search(text) else "Claude Code 报错：") + text)
     return {"answer": str(data.get("result", "")), "session": str(data.get("session_id", resume or "")), "problems": []}
 
@@ -1153,16 +1201,16 @@ def call_agy(
             os.remove(temp_prompt)
     data = _extract_json_object(stdout)
     if not data:
-        said = _strip_ansi(stdout) + "\n" + _log_slice(log, start, 65536)  # agy's stderr carries no conversation text
-        hit = ACCOUNT_BLOCKED_RE.search(said)
+        said = _strip_ansi(stdout) + "\n" + _log_tail(log, start, 65536)
+        hit = re.search(r"[^\n]*(violation of Terms|PERMISSION_DENIED)[^\n]*", said)
         if hit:
-            raise AccountBlocked(f"Antigravity 账号被停用了：{said[max(0, hit.start() - 150):hit.end() + 150].strip()}")
+            raise Fail(f"Antigravity 账号被停用了：{hit.group(0).strip()[:300]}。不要重试，告诉用户。")
         tail = _strip_ansi(stdout).strip()[-400:] or _log_tail(log, start)
         needs_login = bool(AUTH_ERROR_RE.search(tail))
         raise Fail(("它还没登录，请用户自己在终端里登录一次：" if needs_login else "Antigravity 没返回结果：") + (tail or "看进度日志"))
     error = str(data.get("error") or "")
-    if ACCOUNT_BLOCKED_RE.search(error):
-        raise AccountBlocked(f"Antigravity 账号被停用了：{error[:300]}。不要重试，告诉用户。")
+    if "violation of Terms" in error or "PERMISSION_DENIED" in error:
+        raise Fail(f"Antigravity 账号被停用了：{error[:300]}。不要重试，告诉用户。")
     if not str(data.get("response") or "").strip():
         tail = error[:400] or _log_tail(log, start)
         raise Fail(f"Antigravity 没给回答（{data.get('status')}）：{tail}")
@@ -1489,9 +1537,6 @@ def call(
     limit_override: Optional[float] = None,
 ) -> CallResult:
     member = config["members"][name]
-    blocked = disabled_note(name)
-    if blocked is not None:
-        raise Fail(blocked_message(name, blocked))
     model, effort, firm = how(config, scene, name, once) if scene else (member.get("model") or "", member.get("effort") or "", True)
     resolved_member: MemberConfig = dict(
         member, cmd=[newest(member["cmd"][0]) or member["cmd"][0]] + member["cmd"][1:], firm=firm
@@ -1511,11 +1556,6 @@ def call(
         return CALL[resolved_member["kind"]](
             resolved_member, model, effort, folder, prompt, write, resume, log, time.time() + limit_min * 60.0
         )
-    except Fail as err:
-        if not isinstance(err, AccountBlocked) and not ACCOUNT_BLOCKED_RE.search(str(err)):
-            raise
-        note_disabled(name, str(err))
-        raise Fail(blocked_message(name, disabled_note(name) or {"why": str(err)}))
     except subprocess.TimeoutExpired:
         tail = " ".join(_log_tail(log, log_start, 240).split())
         detail = f"（最后日志：{tail}）" if tail else ""
@@ -1648,9 +1688,6 @@ def show(args: list[str]) -> None:
     scenes = [scene_of(name) for name in scene_names()]
     orders = {scene["id"]: [n for n in order_of(config, scene, me=me) if n != me] or order_of(config, scene) for scene in scenes}
     others = [n for n in config["members"] if n != me]
-    blocked = [n for n in others if disabled_note(n) is not None]
-    only_me = not others
-    others = [n for n in others if n not in blocked]
     failed = [n for n in others if n in config["tested"] and not config["tested"][n].get("answers")]
     read_only = [
         n for n in others if n in config["tested"] and config["tested"][n].get("answers") and config["tested"][n].get("writes") is False
@@ -1659,8 +1696,6 @@ def show(args: list[str]) -> None:
     usable_others = ready + read_only
 
     print("【讲给用户听】用平时聊天的语气自然说给用户听，别照念模板、也别念命令，重点讲清楚下面几件事：")
-    if blocked:
-        print(f"{'、'.join(short[n] for n in blocked)} 的账号被对方判定为停用或违规，已熔断不再调用；请用户自己去确认账号状态，恢复后才能解除。")
     if usable_others:
         print(f"我扫了一下这台电脑，现在可以直接叫来配合的有：{_summarize_members(usable_others, short)}。")
     elif failed:
@@ -1668,12 +1703,10 @@ def show(args: list[str]) -> None:
             f"这台电脑上还装了 {'、'.join(short[n] for n in failed)}，但刚才测试没跑通；"
             f"修好之前，先用 {short.get(me or '', '我自己')} 另开一段新对话来互相检查，修好后随时就能用。"
         )
-    elif only_me:
+    else:
         print(
             f"目前这台电脑上只装了 {short.get(me or '', '我自己')}，我可以另开一段全新对话换个视角再帮你看一遍；之后装上其他 AI 命令行工具，就能直接跨模型配合。"
         )
-    else:
-        print(f"其他助手暂时都用不了，先用 {short.get(me or '', '我自己')} 另开一段新对话来互相检查。")
     if read_only:
         print(f"{'、'.join(short[n] for n in read_only)} 可以一起出方案、看方案、审改动，但暂时改不了文件，派活时会自动跳过。")
     if failed:
@@ -1711,14 +1744,9 @@ def show(args: list[str]) -> None:
             if not t.get("answers")
             else "实测没过：能回答但写不出文件（只读场景仍可用，派活会跳过）"
         )
-        blocked = disabled_note(name)
-        if blocked is not None:
-            state_str = "账号已熔断，不会被调用"
         print(
             f"- 成员 {name}{'（你自己）' if name == me else ''}：{m.get('label') or name}。{state_str}。"
         )
-        if blocked is not None:
-            print(f"  {blocked_message(name, blocked)}")
         if t and t.get("why"):
             print(f"  没过时它的原话：{t['why']}")
         if t and not t.get("answers") and m.get("login"):
@@ -1822,38 +1850,17 @@ def reset(args: list[str]) -> None:
     cfg = config_path()
     st = state_path()
     with state_lock():
-        kept = load_state()["disabled"]
         if os.path.exists(cfg):
             os.remove(cfg)
-        if kept:
-            save_state({"rounds": {}, "failed": {}, "disabled": kept})
-        elif os.path.exists(st):
+        if os.path.exists(st):
             os.remove(st)
     print(f"设置与运行状态已清空（{cfg}）。用户自己加的场景还在。下次用会重新找一遍这台电脑上的助手。")
-    if kept:
-        print(f"账号熔断记录没有清掉（{'、'.join(kept)}）：用户确认账号恢复正常后，用 enable <成员> 逐个解除。")
-
-
-def enable(args: list[str]) -> None:
-    if len(args) != 1:
-        raise Fail("用法：enable <成员>（只在用户确认账号恢复正常后运行）", 1)
-    with state_lock():
-        state = load_state()
-        if state["disabled"].pop(args[0], None) is None:
-            print(f"{args[0]} 没有被熔断，不用解除。")
-            return
-        state["failed"].pop(args[0], None)
-        save_state(state)
-    print(f"已解除 {args[0]} 的账号熔断，下次按需调用即可。")
 
 
 def models(args: list[str]) -> None:
     config = load()
     if len(args) != 1 or args[0] not in config["members"]:
         raise Fail(f"用法：models <成员>，现有：{'、'.join(config['members'])}", 1)
-    blocked = disabled_note(args[0])
-    if blocked is not None:
-        raise Fail(blocked_message(args[0], blocked))
     member = config["members"][args[0]]
     program = newest(member["cmd"][0]) or member["cmd"][0]
     if member["kind"] == "agy":
@@ -1928,9 +1935,6 @@ def test(args: list[str]) -> None:
     probe_limit = timeout_minutes() if os.environ.get("AGENT_CAST_TIMEOUT") is not None else min(timeout_minutes(), 3.0)
 
     def probe_one(name: str) -> str:
-        blocked = disabled_note(name)
-        if blocked is not None:
-            return f"{name}：没有试跑。{blocked_message(name, blocked)}"
         if not explicit_names:
             latest = load()
             if name in latest["tested"]:
@@ -1944,10 +1948,6 @@ def test(args: list[str]) -> None:
             except Fail as error:
                 got = {"answer": "", "problems": [str(error)]}
             wrote = os.path.exists(os.path.join(folder, "probe.txt"))
-            blocked_now = disabled_note(name)
-            if blocked_now is not None:
-                shutil.rmtree(folder, ignore_errors=True)
-                return f"{name}：试跑时对方报账号停用。{blocked_message(name, blocked_now)}"
             answer_text = got["answer"].strip()
             result["answers"] = bool(answer_text)
             result["writes"] = wrote
@@ -1981,7 +1981,7 @@ def test(args: list[str]) -> None:
 
 
 def run(args: list[str]) -> None:
-    switched = flags(args, "--allow-dirty", "--force")
+    switched = flags(args, "--allow-dirty", "--force", "--worktree")
     extra = options(args, "--resume", "--to", "--me", "--diff", "--model", "--effort")
     if len(args) != 3 or not os.path.isdir(args[1]) or not args[2].strip():
         raise Fail(
@@ -2071,16 +2071,24 @@ def run(args: list[str]) -> None:
                 1,
             )
 
+    worktree: Optional[Worktree] = None
+    if "worktree" in switched:
+        if not scene["write"]:
+            raise Fail(f"--worktree 只给能改文件的场景用，{scene['id']} 只看不改", 1)
+        worktree = open_worktree(folder, scene["id"])
+        folder = worktree["folder"]
+        say(f"已开独立目录 {worktree['path']}（分支 {worktree['branch']}），对方只在那里改")
     head_before, before = snapshot(folder)
     if scene["write"] and head_before and before and "allow_dirty" not in switched:
         raise Fail(
-            f"派活目录 {folder} 存在未提交改动（{len(before)} 个文件），请先给它一个干净的独立目录（如 git worktree 或干净副本），"
+            f"派活目录 {folder} 存在未提交改动（{len(before)} 个文件）：加 --worktree 让它在独立目录里做（会带上这些改动作基线），"
             "避免改动混在一起；确需在此目录继续请加 --allow-dirty。",
             1,
         )
 
     diff_block = ""
     temp_diff_path: Optional[str] = None
+    member_started = False
     try:
         if "diff" in extra or (scene["diff"] and not resume):
             diff_block, temp_diff_path = collect_diff(folder, task, extra.get("diff"))
@@ -2089,6 +2097,7 @@ def run(args: list[str]) -> None:
         with tempfile.NamedTemporaryFile("w+", prefix=f"cast-{scene['id']}.", suffix=".log", delete=False, encoding="utf-8") as log:
             say(f"已交给 {name}（{scene['name']}，{'能改这个目录' if scene['write'] else '只看不改'}，模型 {model or '它的默认'}，深度 {effort or '默认'}），进度日志：{log.name}")
             started = time.time()
+            member_started = True
             try:
                 got = call(config, name, scene, folder, prompt, scene["write"], resume or None, log, once)
             except Fail as err:
@@ -2102,7 +2111,13 @@ def run(args: list[str]) -> None:
                         say(f"不要对 {name} 连着重试；未点名可改用下一顺位：--to {fallbacks[0]}")
                     else:
                         say(f"不要对 {name} 连着重试；请告知用户失败原因并询问是否换人。")
+                if worktree:
+                    say("没做完，但独立目录还在，可能有它做了一半的改动：" + worktree_report(worktree))
                 raise
+    except BaseException:
+        if worktree and not member_started:  # nobody worked there yet: nothing to keep
+            drop_worktree(worktree)
+        raise
     finally:
         if temp_diff_path and os.path.exists(temp_diff_path):
             os.remove(temp_diff_path)
@@ -2113,6 +2128,8 @@ def run(args: list[str]) -> None:
         note_failure(name, "没拿到回答")
         if not explicit_to and fallbacks:
             say(f"不要对 {name} 连着重试；未点名可改用下一顺位：--to {fallbacks[0]}")
+        if worktree:
+            say("没拿到回答，但独立目录还在：" + worktree_report(worktree))
         raise Fail("没拿到回答，原因看进度日志")
 
     note_success(name, f"{name}:{got['session']}" if got["session"] else "", next_round)
@@ -2130,6 +2147,8 @@ def run(args: list[str]) -> None:
                 save(latest_cfg)
 
     print(got["answer"].rstrip())
+    if worktree:
+        print(worktree_report(worktree))
     who = config["members"][name].get("short") or name
     print(f"\n[接下来] {(scene['after'] or AFTER).rstrip('。')}。向用户汇报时，说清哪些出自 {who}、哪些你核实过。")
     if got["session"]:
@@ -2159,7 +2178,6 @@ COMMANDS: dict[str, Callable[[list[str]], None]] = {
     "test": test,
     "set": set_scene,
     "reset": reset,
-    "enable": enable,
     "models": models,
     "member": member,
     "run": run,
