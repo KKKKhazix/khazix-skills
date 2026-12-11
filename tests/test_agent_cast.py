@@ -251,7 +251,7 @@ class SchemaAndUnitTests(unittest.TestCase):
             "tested": {},
             "scenes": {},
         }
-        old = {k: os.environ.get(k) for k in ("ANTIGRAVITY_AGENT", "ANTIGRAVITY_CONVERSATION_ID", "CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "CODEX_THREAD_ID", "CODEX_CI", "CODEX_SANDBOX")}
+        old = {k: os.environ.get(k) for k in ("ANTIGRAVITY_AGENT", "ANTIGRAVITY_CONVERSATION_ID", "CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "CODEX_THREAD_ID", "CODEX_CI", "CODEX_SANDBOX", "DSH_SESSION_ID")}
         try:
             for k in old:
                 os.environ.pop(k, None)
@@ -285,7 +285,7 @@ class CliIntegrationTests(unittest.TestCase):
 
     def run_cast(self, *args: str, extra_env: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:
         env = dict(os.environ)
-        for k in ("AGENT_CAST_ACTIVE", "ANTIGRAVITY_AGENT", "ANTIGRAVITY_CONVERSATION_ID", "CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "CODEX_THREAD_ID", "CODEX_CI", "CODEX_SANDBOX"):
+        for k in ("AGENT_CAST_ACTIVE", "ANTIGRAVITY_AGENT", "ANTIGRAVITY_CONVERSATION_ID", "CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "CODEX_THREAD_ID", "CODEX_CI", "CODEX_SANDBOX", "DSH_SESSION_ID"):
             env.pop(k, None)
         env["AGENT_CAST_CONFIG"] = str(self.cfg)
         env["PYTHONUTF8"] = "1"
@@ -728,6 +728,8 @@ class CliIntegrationTests(unittest.TestCase):
         self.write_config({"members": members, "tested": {n: dict(ok) for n in members}, "scenes": {}})
         self.assertIn("已交给 claude", self.run_cast("run", "plan", str(self.repo), "hi", "--me", "antigravity").stderr)
         self.assertIn("已交给 claude", self.run_cast("run", "plan", str(self.repo), "hi", extra_env={"ANTIGRAVITY_AGENT": "1"}).stderr)
+        # Led from DeepSeek Harness, recognised by the mark it hands to the commands it runs.
+        self.assertIn("已交给 codex", self.run_cast("run", "review", str(self.repo), "hi", extra_env={"DSH_SESSION_ID": "s1"}).stderr)
         self.assertIn("claude → codex → gemini", self.run_cast("show", "--me", "antigravity").stdout)
         self.assertEqual(self.run_cast("show", "--me", "nobody").returncode, 1)
         # An order the user wrote is followed as written.

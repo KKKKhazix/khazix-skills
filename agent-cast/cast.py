@@ -461,6 +461,8 @@ def detect_me(config: Config, explicit: Optional[str] = None) -> Optional[str]:
         candidates.append("claude")
     if os.environ.get("CODEX_THREAD_ID") or os.environ.get("CODEX_CI") or os.environ.get("CODEX_SANDBOX"):
         candidates.append("codex")
+    if os.environ.get("DSH_SESSION_ID"):  # DeepSeek Harness hands it to every command it runs
+        candidates.append("dsh")
     for candidate in candidates:
         if candidate in config["members"]:
             return candidate
