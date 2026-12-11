@@ -16,12 +16,14 @@
 手动添加一个成员：
 
 ```bash
-cast.py member <名字> <codex|claude|agy|zcode|openclaw|acp> [--] <启动命令…> [--model M] [--effort E] [--env-file F]
+cast.py member <名字> <codex|claude|agy|zcode|openclaw|acp> [--] <启动命令…> [--model M] [--effort E] [--env-file F] [--family 厂商]
 ```
 
 如果启动命令本身带有 `--model`、`--effort` 或 `--env-file` 参数，把启动命令放在 `--` 后面，避免被脚本误解析。
 
-加完直接按需使用即可，也可以跑 `cast.py test <名字>` 试跑确认。`agents.json` 里登记了 `cast.py setup` 自动识别的清单，想让它自动认出新工具，往里加一条即可：`short` 是平时聊天时的简称，`login` 是它的登录子命令（没有可不写）。
+加完直接按需使用即可，也可以跑 `cast.py test <名字>` 试跑确认。`agents.json` 里登记了 `cast.py setup` 自动识别的清单，想让它自动认出新工具，往里加一条即可：`short` 是平时聊天时的简称，`login` 是它的登录子命令（没有可不写），`family` 是它跑的是哪家的模型（如 `openai`、`anthropic`、`google`；能接任意厂商模型的工具不写）。
+
+**主控是谁都行。** 主控是 Claude Code、Codex 或 Antigravity 时会被自动认出并跳过；其他工具或自定义成员当主控时，调用加 `--me <它的成员名>`。没手动排过顺序的场景，和主控同一家模型的成员会自动排到最后（比如在 Antigravity 里出方案，不会先找 Gemini CLI），因为同一家的模型盲区相近；`set --first` 只记首选，其余照这条默认规则排，`set --order` 排过的顺序照写的来。`member` 手动加的成员用 `--family` 标明厂商，比如 `cast.py member claude-glm claude claude --env-file ~/.config/glm.env --family zhipu`。
 
 **用同一个程序接其他模型**（例如把 Claude Code 或 OpenCode 接到国产模型或中转接口）：把需要的环境变量写进你自己保管的文件，一行一个 `KEY=VALUE`，用 `--env-file` 指过去并起一个新成员名，比如 `cast.py member claude-glm claude claude --env-file ~/.config/glm.env`。某个工具的登录态留不住时，也可以用同样的方式管理长期凭据。这个文件包含密钥，注意只保留本人可读权限。
 

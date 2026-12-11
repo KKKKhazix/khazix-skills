@@ -707,6 +707,38 @@ class CliIntegrationTests(unittest.TestCase):
         self.assertNotIn("g", self.state()["disabled"])
         self.assertIn("g", self.state()["failed"])
 
+    def test_any_lead_works_and_same_family_goes_last_unless_ordered(self) -> None:
+        ok = {"at": "2026-12-11", "answers": True, "writes": True}
+        members = {n: {"kind": "claude", "cmd": self.fake_claude_cmd, "short": n} for n in ("antigravity", "gemini", "claude", "codex")}
+        self.write_config({"members": members, "tested": {n: dict(ok) for n in members}, "scenes": {}})
+        # plan prefers antigravity, gemini, claude, codex: led from Antigravity, Gemini CLI (also Google) drops to last.
+        led_by_agy = self.run_cast("run", "plan", str(self.repo), "hi", "--me", "antigravity")
+        self.assertEqual(led_by_agy.returncode, 0, led_by_agy.stderr)
+        self.assertIn("已交给 claude", led_by_agy.stderr)
+        self.assertIn("claude → codex → gemini", self.run_cast("show", "--me", "antigravity").stdout)
+        # Led from Codex, the same scene goes to Gemini first; review (codex, claude, ...) goes to Claude.
+        self.assertIn("已交给 antigravity", self.run_cast("run", "plan", str(self.repo), "hi", "--me", "codex").stderr)
+        self.assertIn("已交给 claude", self.run_cast("run", "review", str(self.repo), "hi", "--me", "codex").stderr)
+        # --first keeps only the first choice: the rest still follow the defaults for whoever leads.
+        self.assertEqual(self.run_cast("set", "plan", "--first", "claude").returncode, 0)
+        self.assertEqual(json.loads(self.cfg.read_text(encoding="utf-8"))["scenes"]["plan"], {"first": "claude"})
+        self.assertIn("claude → codex → gemini", self.run_cast("show", "--me", "antigravity").stdout)
+        # A lead that is not a member here still has a known vendor.
+        del members["antigravity"]
+        self.write_config({"members": members, "tested": {n: dict(ok) for n in members}, "scenes": {}})
+        self.assertIn("已交给 claude", self.run_cast("run", "plan", str(self.repo), "hi", "--me", "antigravity").stderr)
+        self.assertIn("已交给 claude", self.run_cast("run", "plan", str(self.repo), "hi", extra_env={"ANTIGRAVITY_AGENT": "1"}).stderr)
+        self.assertIn("claude → codex → gemini", self.run_cast("show", "--me", "antigravity").stdout)
+        self.assertEqual(self.run_cast("show", "--me", "nobody").returncode, 1)
+        # An order the user wrote is followed as written.
+        self.assertEqual(self.run_cast("set", "plan", "--order", "gemini,claude").returncode, 0)
+        self.assertIn("已交给 gemini", self.run_cast("run", "plan", str(self.repo), "hi", "--me", "antigravity").stderr)
+        # A hand-added member names its vendor.
+        res = self.run_cast("member", "claude-glm", "claude", sys.executable, self.fake_claude, "--family", "zhipu")
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertEqual(json.loads(self.cfg.read_text(encoding="utf-8"))["members"]["claude-glm"]["family"], "zhipu")
+        self.assertEqual(self.run_cast("member", "x", "claude", sys.executable, "--family", "Bad Name").returncode, 1)
+
     def test_reset_removes_config_and_state(self) -> None:
         self.write_config({"members": {}, "tested": {}, "scenes": {}})
         st_file = self.cfg.parent / "state.json"

@@ -9,7 +9,7 @@
   cast.py set <场景> [--first <成员>] [--order a,b,c] [--for <成员> [--model M] [--effort E]]
   cast.py models <成员>                        查看这个成员可选的模型和思考深度
   cast.py member <名字> <接入方式> <启动命令...>  手动添加一个成员（接入方式：codex | claude | agy | zcode | openclaw | acp）
-          [--model M] [--effort E] [--env-file F]（启动命令自带同名参数时，前面加 -- 隔开）
+          [--model M] [--effort E] [--env-file F] [--family 厂商]（启动命令自带同名参数时，前面加 -- 隔开）
   cast.py run <场景> <目录> <任务，或写着任务的文件> [--to <成员>] [--me <成员>] [--resume <会话 ID>]
           [--diff <基线|HEAD>] [--model M] [--effort E] [--allow-dirty] [--force]
 
@@ -58,6 +58,7 @@ EffortLevel = Literal["", "none", "low", "medium", "high", "xhigh", "max"]
 
 
 class AgentSpec(TypedDict, total=False):
+    family: str
     id: str
     short: str
     name: str
@@ -78,6 +79,7 @@ class MemberConfig(TypedDict, total=False):
     model: str
     effort: str
     env_file: str
+    family: str
     firm: bool
 
 
@@ -89,6 +91,7 @@ class TestResult(TypedDict, total=False):
 
 
 class SceneOverride(TypedDict, total=False):
+    first: str
     order: list[str]
     set: dict[str, dict[str, str]]
 
@@ -159,7 +162,7 @@ SCENE_META_KEYS: frozenset[str] = frozenset(
     {"no", "name", "say", "gist", "when", "access", "effort", "prefer", "max_rounds", "exec", "diff", "task", "after"}
 )
 AGENT_REQUIRED_KEYS: frozenset[str] = frozenset({"id", "short", "name", "kind", "find"})
-AGENT_ALLOWED_KEYS: frozenset[str] = AGENT_REQUIRED_KEYS | frozenset({"paths", "args", "login", "tested"})
+AGENT_ALLOWED_KEYS: frozenset[str] = AGENT_REQUIRED_KEYS | frozenset({"paths", "args", "login", "tested", "family"})
 MEMBER_NAME_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9._-]*$")
 SCENE_NAME_RE = re.compile(r"^[a-z][a-z0-9-]*$")
 
@@ -386,6 +389,8 @@ def validate_agent_spec(spec: Any, index: int = 0) -> AgentSpec:
         raise Fail(f"agents.json 成员 {spec['id']} 的 login 只需写程序名后面的子命令，不要重复程序名 {spec['login'][0]!r}", 1)
     if "tested" in spec and not isinstance(spec["tested"], str):
         raise Fail(f"agents.json 成员 {spec['id']} 的 tested 必须是字符串", 1)
+    if "family" in spec and (not isinstance(spec["family"], str) or not SCENE_NAME_RE.fullmatch(spec["family"])):
+        raise Fail(f"agents.json 成员 {spec['id']} 的 family 必须是小写字母、数字和连字符", 1)
     return spec  # type: ignore[return-value]
 
 
@@ -459,7 +464,8 @@ def detect_me(config: Config, explicit: Optional[str] = None) -> Optional[str]:
     for candidate in candidates:
         if candidate in config["members"]:
             return candidate
-    return None
+    # The lead need not be set up as a member here: knowing who it is still keeps its own vendor last in line.
+    return candidates[0] if candidates else None
 
 
 def scene_folders() -> list[str]:
@@ -674,14 +680,44 @@ def usable(config: Config, name: str, scene: SceneSpec) -> bool:
     return True
 
 
-def order_of(config: Config, scene: SceneSpec, skip_blocked: bool = True) -> list[str]:
-    """Who is asked for this scene, first choice first, omitting members that failed their test."""
-    chosen = (config["scenes"].get(scene["id"]) or {}).get("order")
+_REGISTRY_FAMILIES: Optional[dict[str, str]] = None
+
+
+def family_of(config: Config, name: Optional[str]) -> str:
+    """Whose models a member runs: its own setting, else what agents.json says for the tool of that name (a lead that
+    is not set up as a member still has one), else unknown. Tools that run any vendor's models (OpenCode...) have none."""
+    global _REGISTRY_FAMILIES
+    if not name:
+        return ""
+    own = (config["members"].get(name) or {}).get("family")
+    if own:
+        return str(own)
+    if _REGISTRY_FAMILIES is None:
+        try:
+            _REGISTRY_FAMILIES = {spec["id"]: str(spec.get("family") or "") for spec in load_agents_registry()}
+        except Fail:
+            _REGISTRY_FAMILIES = {}
+    return _REGISTRY_FAMILIES.get(name, "")
+
+
+def order_of(config: Config, scene: SceneSpec, skip_blocked: bool = True, me: Optional[str] = None) -> list[str]:
+    """Who is asked for this scene, first choice first, omitting members that failed their test.
+    Left to the defaults, a member running the same vendor's models as the lead goes last: a second opinion from the
+    same family of models sees the same blind spots. An order the user set is followed as written."""
+    entry = config["scenes"].get(scene["id"]) or {}
+    chosen = entry.get("order")
     names = chosen or [n for n in scene["prefer"] if n in config["members"]] + [
         n for n in config["members"] if n not in scene["prefer"]
     ]
     blocked = load_state()["disabled"] if skip_blocked else {}
-    return [n for n in names if n in config["members"] and n not in blocked and usable(config, n, scene)]
+    names = [n for n in names if n in config["members"] and n not in blocked and usable(config, n, scene)]
+    first = [n for n in names if not chosen and n == entry.get("first")]
+    rest = [n for n in names if n not in first]
+    mine = family_of(config, me) if not chosen else ""
+    if mine:
+        families = {n: family_of(config, n) for n in rest}
+        rest = [n for n in rest if n == me or families[n] != mine] + [n for n in rest if n != me and families[n] == mine]
+    return first + rest
 
 
 def how(config: Config, scene: SceneSpec, name: str, once: Optional[dict[str, str]] = None) -> tuple[str, str, bool]:
@@ -1604,11 +1640,11 @@ def show(args: list[str]) -> None:
         raise Fail("用法：show [--me <你自己的成员名>]", 1)
     config = load()
     me = detect_me(config, explicit_me)
-    if me and me not in config["members"]:
+    if me and me not in config["members"] and not family_of(config, me):
         raise Fail(f"没有 {me} 这个成员，现有：{'、'.join(config['members'])}", 1)
     short = {name: m.get("short") or name for name, m in config["members"].items()}
     scenes = [scene_of(name) for name in scene_names()]
-    orders = {scene["id"]: [n for n in order_of(config, scene) if n != me] or order_of(config, scene) for scene in scenes}
+    orders = {scene["id"]: [n for n in order_of(config, scene, me=me) if n != me] or order_of(config, scene) for scene in scenes}
     others = [n for n in config["members"] if n != me]
     blocked = [n for n in others if disabled_note(n) is not None]
     only_me = not others
@@ -1700,7 +1736,7 @@ def show(args: list[str]) -> None:
 
 
 def scene_line(config: Config, scene: SceneSpec, me: Optional[str] = None) -> str:
-    order = [n for n in order_of(config, scene) if n != me] or order_of(config, scene)
+    order = [n for n in order_of(config, scene, me=me) if n != me] or order_of(config, scene)
     if not order:
         return "  现在没有能用的成员。"
     ways = {
@@ -1739,6 +1775,7 @@ def set_scene(args: list[str]) -> None:
         if "order" in extra:
             if extra["order"] == "default":
                 entry.pop("order", None)
+                entry.pop("first", None)
             else:
                 ordered = [n for n in extra["order"].split(",") if n]
                 if not ordered:
@@ -1747,8 +1784,11 @@ def set_scene(args: list[str]) -> None:
         if "first" in extra:
             if extra["first"] == "default":
                 entry.pop("order", None)
-            else:
-                entry["order"] = [extra["first"]] + [n for n in order_of(config, scene, skip_blocked=False) if n != extra["first"]]
+                entry.pop("first", None)
+            elif entry.get("order"):  # an order written by hand stays written: the member moves up within it
+                entry["order"] = [extra["first"]] + [n for n in entry["order"] if n != extra["first"]]
+            else:  # only the first choice is kept: the rest still follow the defaults, which depend on who leads
+                entry["first"] = extra["first"]
         if "model" in extra or "effort" in extra:
             if "for" not in extra:
                 raise Fail("--model 和 --effort 要跟 --for <成员> 一起用：模型名是各家自己的。", 1)
@@ -1839,20 +1879,22 @@ def models(args: list[str]) -> None:
 
 
 def member(args: list[str]) -> None:
-    extra = options(args, "--model", "--effort", "--env-file")
+    extra = options(args, "--model", "--effort", "--env-file", "--family")
     if "--" in args:
         sep = args.index("--")
         args = args[:sep] + args[sep + 1 :]
     if len(args) < 3 or args[1] not in CALL:
         raise Fail(
             "用法：member <名字> <codex|claude|agy|zcode|openclaw|acp> [--] <启动命令…> "
-            "[--model M] [--effort E] [--env-file F(每行 KEY=VALUE)]",
+            "[--model M] [--effort E] [--env-file F(每行 KEY=VALUE)] [--family 厂商]",
             1,
         )
     if not MEMBER_NAME_RE.fullmatch(args[0]) or args[0] in ("default", "none"):
         raise Fail(f"成员名 {args[0]!r} 非法（仅允许字母数字和 ._-，不能叫 default 或 none）", 1)
     if "effort" in extra and extra["effort"] not in VALID_EFFORTS:
         raise Fail(f"推理深度 {extra['effort']!r} 非法，可选：{'、'.join(e for e in VALID_EFFORTS if e)}", 1)
+    if "family" in extra and not SCENE_NAME_RE.fullmatch(extra["family"]):
+        raise Fail(f"厂商名 {extra['family']!r} 非法（小写字母、数字和连字符，比如 openai、anthropic、google）", 1)
     if "env_file" in extra and not os.path.isfile(os.path.expanduser(extra["env_file"])):
         say(f"提醒：环境变量文件 {extra['env_file']} 目前不存在，跑之前记得先建好")
     with state_lock():
@@ -1977,7 +2019,7 @@ def run(args: list[str]) -> None:
         task = args[2]
     if not task.strip():
         raise Fail("任务内容为空，请写清要让对方做什么", 1)
-    order = order_of(config, scene)
+    order = order_of(config, scene, me=me)
     explicit_to = bool(extra.get("to"))
     name = extra.get("to") or told or next((n for n in order if n != me), None) or next(iter(order), None)
     if not name:
