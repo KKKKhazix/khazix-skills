@@ -8,9 +8,9 @@
   cast.py set <场景> [--first <成员>] [--order a,b,c] [--for <成员> [--model M] [--effort E]]
   cast.py models <成员>                        查看这个成员可选的模型和思考深度
   cast.py member <名字> <接入方式> <启动命令...>  手动添加一个成员（接入方式：codex | claude | agy | zcode | openclaw | acp）
-          [--model M] [--effort E] [--env-file F]（启动命令自带同名参数时，前面加 -- 隔开）
+          [--model M] [--effort E] [--env-file F] [--family 厂商]（启动命令自带同名参数时，前面加 -- 隔开）
   cast.py run <场景> <目录> <任务，或写着任务的文件> [--to <成员>] [--me <成员>] [--resume <会话 ID>]
-          [--diff <基线|HEAD>] [--model M] [--effort E] [--allow-dirty] [--force]
+          [--diff <基线|HEAD>] [--model M] [--effort E] [--allow-dirty] [--force] [--worktree]
 
 run 先打印对方的最终回答，再打印后续处理提示，最后一行是会话 ID；进度写进日志文件，路径输出到标准错误。
 退出码：0 完成；1 调用参数有误，或被护栏拦下（目录不干净、轮数用完）；2 没拿到回答，或该成员刚失败过、未通过测试；
@@ -57,6 +57,7 @@ EffortLevel = Literal["", "none", "low", "medium", "high", "xhigh", "max"]
 
 
 class AgentSpec(TypedDict, total=False):
+    family: str
     id: str
     short: str
     name: str
@@ -77,6 +78,7 @@ class MemberConfig(TypedDict, total=False):
     model: str
     effort: str
     env_file: str
+    family: str
     firm: bool
 
 
@@ -88,6 +90,7 @@ class TestResult(TypedDict, total=False):
 
 
 class SceneOverride(TypedDict, total=False):
+    first: str
     order: list[str]
     set: dict[str, dict[str, str]]
 
@@ -157,7 +160,7 @@ SCENE_META_KEYS: frozenset[str] = frozenset(
     {"no", "name", "say", "gist", "when", "access", "effort", "prefer", "max_rounds", "exec", "diff", "task", "after"}
 )
 AGENT_REQUIRED_KEYS: frozenset[str] = frozenset({"id", "short", "name", "kind", "find"})
-AGENT_ALLOWED_KEYS: frozenset[str] = AGENT_REQUIRED_KEYS | frozenset({"paths", "args", "login", "tested"})
+AGENT_ALLOWED_KEYS: frozenset[str] = AGENT_REQUIRED_KEYS | frozenset({"paths", "args", "login", "tested", "family"})
 MEMBER_NAME_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9._-]*$")
 SCENE_NAME_RE = re.compile(r"^[a-z][a-z0-9-]*$")
 
@@ -344,6 +347,8 @@ def validate_agent_spec(spec: Any, index: int = 0) -> AgentSpec:
         raise Fail(f"agents.json 成员 {spec['id']} 的 login 只需写程序名后面的子命令，不要重复程序名 {spec['login'][0]!r}", 1)
     if "tested" in spec and not isinstance(spec["tested"], str):
         raise Fail(f"agents.json 成员 {spec['id']} 的 tested 必须是字符串", 1)
+    if "family" in spec and (not isinstance(spec["family"], str) or not SCENE_NAME_RE.fullmatch(spec["family"])):
+        raise Fail(f"agents.json 成员 {spec['id']} 的 family 必须是小写字母、数字和连字符", 1)
     return spec  # type: ignore[return-value]
 
 
@@ -414,10 +419,13 @@ def detect_me(config: Config, explicit: Optional[str] = None) -> Optional[str]:
         candidates.append("claude")
     if os.environ.get("CODEX_THREAD_ID") or os.environ.get("CODEX_CI") or os.environ.get("CODEX_SANDBOX"):
         candidates.append("codex")
+    if os.environ.get("DSH_SESSION_ID"):  # DeepSeek Harness hands it to every command it runs
+        candidates.append("dsh")
     for candidate in candidates:
         if candidate in config["members"]:
             return candidate
-    return None
+    # The lead need not be set up as a member here: knowing who it is still keeps its own vendor last in line.
+    return candidates[0] if candidates else None
 
 
 def scene_folders() -> list[str]:
@@ -632,13 +640,43 @@ def usable(config: Config, name: str, scene: SceneSpec) -> bool:
     return True
 
 
-def order_of(config: Config, scene: SceneSpec) -> list[str]:
-    """Who is asked for this scene, first choice first, omitting members that failed their test."""
-    chosen = (config["scenes"].get(scene["id"]) or {}).get("order")
+_REGISTRY_FAMILIES: Optional[dict[str, str]] = None
+
+
+def family_of(config: Config, name: Optional[str]) -> str:
+    """Whose models a member runs: its own setting, else what agents.json says for the tool of that name (a lead that
+    is not set up as a member still has one), else unknown. Tools that run any vendor's models (OpenCode...) have none."""
+    global _REGISTRY_FAMILIES
+    if not name:
+        return ""
+    own = (config["members"].get(name) or {}).get("family")
+    if own:
+        return str(own)
+    if _REGISTRY_FAMILIES is None:
+        try:
+            _REGISTRY_FAMILIES = {spec["id"]: str(spec.get("family") or "") for spec in load_agents_registry()}
+        except Fail:
+            _REGISTRY_FAMILIES = {}
+    return _REGISTRY_FAMILIES.get(name, "")
+
+
+def order_of(config: Config, scene: SceneSpec, me: Optional[str] = None) -> list[str]:
+    """Who is asked for this scene, first choice first, omitting members that failed their test.
+    Left to the defaults, a member running the same vendor's models as the lead goes last: a second opinion from the
+    same family of models sees the same blind spots. An order the user set is followed as written."""
+    entry = config["scenes"].get(scene["id"]) or {}
+    chosen = entry.get("order")
     names = chosen or [n for n in scene["prefer"] if n in config["members"]] + [
         n for n in config["members"] if n not in scene["prefer"]
     ]
-    return [n for n in names if n in config["members"] and usable(config, n, scene)]
+    names = [n for n in names if n in config["members"] and usable(config, n, scene)]
+    first = [n for n in names if not chosen and n == entry.get("first")]
+    rest = [n for n in names if n not in first]
+    mine = family_of(config, me) if not chosen else ""
+    if mine:
+        families = {n: family_of(config, n) for n in rest}
+        rest = [n for n in rest if n == me or families[n] != mine] + [n for n in rest if n != me and families[n] == mine]
+    return first + rest
 
 
 def how(config: Config, scene: SceneSpec, name: str, once: Optional[dict[str, str]] = None) -> tuple[str, str, bool]:
@@ -691,6 +729,100 @@ def snapshot(folder: str) -> tuple[str, dict[str, tuple[str, Optional[tuple[int,
             path = os.path.relpath(os.path.join(root, name), folder)
             files[path] = ("", stat(path))
     return "", files
+
+
+def _git(folder: str, *args: str, check: bool = True, data: Optional[bytes] = None) -> subprocess.CompletedProcess[bytes]:
+    done = subprocess.run(["git", "-C", folder, *args], input=data, capture_output=True)
+    if check and done.returncode != 0:
+        raise Fail(f"git {' '.join(args[:2])} 失败：{done.stderr.decode('utf-8', 'replace').strip()[:300]}", 1)
+    return done
+
+
+class Worktree(TypedDict):
+    path: str      # the separate checkout
+    branch: str
+    base: str      # the baseline commit: HEAD plus the lead's unfinished changes
+    folder: str    # where the member works: the same subfolder of the checkout the lead asked for
+    home: str      # the lead's own checkout
+
+
+def open_worktree(folder: str, scene_id: str) -> Worktree:
+    """A separate checkout for a member to write in: HEAD plus the lead's own unfinished changes, committed there as a
+    baseline, so everything the member then does, committed or not, is its diff against that baseline."""
+    top_run = _git(folder, "rev-parse", "--show-toplevel", check=False)
+    if top_run.returncode != 0:
+        raise Fail(f"--worktree 要在 git 仓库里用，{folder} 不是", 1)
+    home = os.path.realpath(os.fsdecode(top_run.stdout.strip()))
+    sub = os.path.relpath(os.path.realpath(folder), home)
+    stamp = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
+    branch = f"cast/{scene_id}-{stamp}-{os.getpid()}"
+    path = os.path.realpath(tempfile.mkdtemp(prefix=f"cast-{scene_id}-"))
+    _git(home, "worktree", "add", "-q", "-b", branch, path, "HEAD")
+    try:
+        carried = _git(home, "diff", "--binary", "HEAD").stdout
+        if carried.strip():
+            _git(path, "apply", "--binary", "--whitespace=nowarn", data=carried)
+        copied = 0
+        for raw in _git(home, "ls-files", "--others", "--exclude-standard", "-z").stdout.split(b"\0"):
+            if not raw:
+                continue
+            rel = os.fsdecode(raw)  # names that are not UTF-8 survive the round trip
+            source, target = os.path.join(home, rel), os.path.join(path, rel)
+            os.makedirs(os.path.dirname(target), exist_ok=True)
+            if os.path.islink(source):
+                pointed = os.readlink(source)
+                inside = os.path.isabs(pointed) and os.path.realpath(pointed).startswith(home + os.sep)
+                # an absolute link into the lead's checkout would let the member write there: aim it at the same file here
+                os.symlink(os.path.join(path, os.path.relpath(os.path.realpath(pointed), home)) if inside else pointed, target)
+            elif os.path.isfile(source):
+                shutil.copy2(source, target)
+            else:
+                continue
+            copied += 1
+        if carried.strip() or copied:
+            _git(path, "add", "-A")
+            _git(path, "-c", "user.name=agent-cast", "-c", "user.email=agent-cast@localhost", "commit", "-q", "--no-verify",
+                 "-m", "agent-cast：派活前主控未提交的改动（基线）")
+            say(f"主控未提交的改动已带进独立目录作为基线（含 {copied} 个新文件）")
+        base = os.fsdecode(_git(path, "rev-parse", "HEAD").stdout.strip())
+    except BaseException:
+        drop_worktree({"path": path, "branch": branch, "base": "", "folder": path, "home": home})
+        raise
+    return {"path": path, "branch": branch, "base": base, "folder": path if sub == "." else os.path.join(path, sub), "home": home}
+
+
+def drop_worktree(wt: Worktree) -> None:
+    _git(wt["home"], "worktree", "remove", "--force", wt["path"], check=False)
+    _git(wt["home"], "branch", "-D", wt["branch"], check=False)
+    shutil.rmtree(wt["path"], ignore_errors=True)
+
+
+def worktree_report(wt: Worktree) -> str:
+    """What the member changed there against the baseline (committed or not), and the commands that finish the job."""
+    added = _git(wt["path"], "add", "-A", check=False)
+    listed = _git(wt["path"], "diff", "--cached", "--stat", wt["base"], check=False)
+    stat_text = os.fsdecode(listed.stdout).rstrip()
+    committed = os.fsdecode(_git(wt["path"], "rev-list", "--count", f"{wt['base']}..HEAD", check=False).stdout.strip())
+    path, home = wt["path"], wt["home"]
+
+    def cmd(parts: list[str]) -> str:  # cmd.exe splits on & and | outside double quotes, so quote every part there
+        return " ".join('"' + p.replace('"', '\\"') + '"' for p in parts) if os.name == "nt" else shlex.join(parts)
+
+    take = (cmd(["git", "-C", path, "add", "-A"]) + " && "
+            + cmd(["git", "-C", path, "diff", "--cached", "--binary", wt["base"]]) + " | " + cmd(["git", "-C", home, "apply"]))
+    drop = cmd(["git", "-C", home, "worktree", "remove", "--force", path]) + " && " + cmd(["git", "-C", home, "branch", "-D", wt["branch"]])
+    if added.returncode != 0 or listed.returncode != 0:
+        why = os.fsdecode((added.stderr if added.returncode else listed.stderr).strip())[:300]
+        summary = f"读不出它改了什么（git 报错：{why}）。先别清理，进去看清楚再说。\n"
+    else:
+        summary = f"它改了这些（对照派活前的基线）：\n{stat_text}\n" if stat_text else "它没有改动任何文件。\n"
+    return (
+        f"\n[独立目录] {wt['folder']}（分支 {wt['branch']}）\n"
+        + summary
+        + (f"注意：它在那里提交了 {committed} 次，以上已算进去；清理前先确认不需要这些提交。\n" if committed not in ("", "0") else "")
+        + f"验收：自己进去看 diff、重跑验证；追问时把 {wt['folder']} 当 <目录> 再 run，加 --resume 和 --allow-dirty。\n"
+        f"合回来：{take}\n用完清理：{drop}"
+    )
 
 
 def touched(
@@ -1069,6 +1201,10 @@ def call_agy(
             os.remove(temp_prompt)
     data = _extract_json_object(stdout)
     if not data:
+        said = _strip_ansi(stdout) + "\n" + _log_tail(log, start, 65536)
+        hit = re.search(r"[^\n]*(violation of Terms|PERMISSION_DENIED)[^\n]*", said)
+        if hit:
+            raise Fail(f"Antigravity 账号被停用了：{hit.group(0).strip()[:300]}。不要重试，告诉用户。")
         tail = _strip_ansi(stdout).strip()[-400:] or _log_tail(log, start)
         needs_login = bool(AUTH_ERROR_RE.search(tail))
         raise Fail(("它还没登录，请用户自己在终端里登录一次：" if needs_login else "Antigravity 没返回结果：") + (tail or "看进度日志"))
@@ -1546,11 +1682,11 @@ def show(args: list[str]) -> None:
         raise Fail("用法：show [--me <你自己的成员名>]", 1)
     config = load()
     me = detect_me(config, explicit_me)
-    if me and me not in config["members"]:
+    if me and me not in config["members"] and not family_of(config, me):
         raise Fail(f"没有 {me} 这个成员，现有：{'、'.join(config['members'])}", 1)
     short = {name: m.get("short") or name for name, m in config["members"].items()}
     scenes = [scene_of(name) for name in scene_names()]
-    orders = {scene["id"]: [n for n in order_of(config, scene) if n != me] or order_of(config, scene) for scene in scenes}
+    orders = {scene["id"]: [n for n in order_of(config, scene, me=me) if n != me] or order_of(config, scene) for scene in scenes}
     others = [n for n in config["members"] if n != me]
     failed = [n for n in others if n in config["tested"] and not config["tested"][n].get("answers")]
     read_only = [
@@ -1630,7 +1766,7 @@ def show(args: list[str]) -> None:
 
 
 def scene_line(config: Config, scene: SceneSpec, me: Optional[str] = None) -> str:
-    order = [n for n in order_of(config, scene) if n != me] or order_of(config, scene)
+    order = [n for n in order_of(config, scene, me=me) if n != me] or order_of(config, scene)
     if not order:
         return "  现在没有能用的成员。"
     ways = {
@@ -1669,6 +1805,7 @@ def set_scene(args: list[str]) -> None:
         if "order" in extra:
             if extra["order"] == "default":
                 entry.pop("order", None)
+                entry.pop("first", None)
             else:
                 ordered = [n for n in extra["order"].split(",") if n]
                 if not ordered:
@@ -1677,8 +1814,11 @@ def set_scene(args: list[str]) -> None:
         if "first" in extra:
             if extra["first"] == "default":
                 entry.pop("order", None)
-            else:
-                entry["order"] = [extra["first"]] + [n for n in order_of(config, scene) if n != extra["first"]]
+                entry.pop("first", None)
+            elif entry.get("order"):  # an order written by hand stays written: the member moves up within it
+                entry["order"] = [extra["first"]] + [n for n in entry["order"] if n != extra["first"]]
+            else:  # only the first choice is kept: the rest still follow the defaults, which depend on who leads
+                entry["first"] = extra["first"]
         if "model" in extra or "effort" in extra:
             if "for" not in extra:
                 raise Fail("--model 和 --effort 要跟 --for <成员> 一起用：模型名是各家自己的。", 1)
@@ -1748,20 +1888,22 @@ def models(args: list[str]) -> None:
 
 
 def member(args: list[str]) -> None:
-    extra = options(args, "--model", "--effort", "--env-file")
+    extra = options(args, "--model", "--effort", "--env-file", "--family")
     if "--" in args:
         sep = args.index("--")
         args = args[:sep] + args[sep + 1 :]
     if len(args) < 3 or args[1] not in CALL:
         raise Fail(
             "用法：member <名字> <codex|claude|agy|zcode|openclaw|acp> [--] <启动命令…> "
-            "[--model M] [--effort E] [--env-file F(每行 KEY=VALUE)]",
+            "[--model M] [--effort E] [--env-file F(每行 KEY=VALUE)] [--family 厂商]",
             1,
         )
     if not MEMBER_NAME_RE.fullmatch(args[0]) or args[0] in ("default", "none"):
         raise Fail(f"成员名 {args[0]!r} 非法（仅允许字母数字和 ._-，不能叫 default 或 none）", 1)
     if "effort" in extra and extra["effort"] not in VALID_EFFORTS:
         raise Fail(f"推理深度 {extra['effort']!r} 非法，可选：{'、'.join(e for e in VALID_EFFORTS if e)}", 1)
+    if "family" in extra and not SCENE_NAME_RE.fullmatch(extra["family"]):
+        raise Fail(f"厂商名 {extra['family']!r} 非法（小写字母、数字和连字符，比如 openai、anthropic、google）", 1)
     if "env_file" in extra and not os.path.isfile(os.path.expanduser(extra["env_file"])):
         say(f"提醒：环境变量文件 {extra['env_file']} 目前不存在，跑之前记得先建好")
     with state_lock():
@@ -1839,7 +1981,7 @@ def test(args: list[str]) -> None:
 
 
 def run(args: list[str]) -> None:
-    switched = flags(args, "--allow-dirty", "--force")
+    switched = flags(args, "--allow-dirty", "--force", "--worktree")
     extra = options(args, "--resume", "--to", "--me", "--diff", "--model", "--effort")
     if len(args) != 3 or not os.path.isdir(args[1]) or not args[2].strip():
         raise Fail(
@@ -1879,7 +2021,7 @@ def run(args: list[str]) -> None:
         task = args[2]
     if not task.strip():
         raise Fail("任务内容为空，请写清要让对方做什么", 1)
-    order = order_of(config, scene)
+    order = order_of(config, scene, me=me)
     explicit_to = bool(extra.get("to"))
     name = extra.get("to") or told or next((n for n in order if n != me), None) or next(iter(order), None)
     if not name:
@@ -1929,16 +2071,24 @@ def run(args: list[str]) -> None:
                 1,
             )
 
+    worktree: Optional[Worktree] = None
+    if "worktree" in switched:
+        if not scene["write"]:
+            raise Fail(f"--worktree 只给能改文件的场景用，{scene['id']} 只看不改", 1)
+        worktree = open_worktree(folder, scene["id"])
+        folder = worktree["folder"]
+        say(f"已开独立目录 {worktree['path']}（分支 {worktree['branch']}），对方只在那里改")
     head_before, before = snapshot(folder)
     if scene["write"] and head_before and before and "allow_dirty" not in switched:
         raise Fail(
-            f"派活目录 {folder} 存在未提交改动（{len(before)} 个文件），请先给它一个干净的独立目录（如 git worktree 或干净副本），"
+            f"派活目录 {folder} 存在未提交改动（{len(before)} 个文件）：加 --worktree 让它在独立目录里做（会带上这些改动作基线），"
             "避免改动混在一起；确需在此目录继续请加 --allow-dirty。",
             1,
         )
 
     diff_block = ""
     temp_diff_path: Optional[str] = None
+    member_started = False
     try:
         if "diff" in extra or (scene["diff"] and not resume):
             diff_block, temp_diff_path = collect_diff(folder, task, extra.get("diff"))
@@ -1947,6 +2097,7 @@ def run(args: list[str]) -> None:
         with tempfile.NamedTemporaryFile("w+", prefix=f"cast-{scene['id']}.", suffix=".log", delete=False, encoding="utf-8") as log:
             say(f"已交给 {name}（{scene['name']}，{'能改这个目录' if scene['write'] else '只看不改'}，模型 {model or '它的默认'}，深度 {effort or '默认'}），进度日志：{log.name}")
             started = time.time()
+            member_started = True
             try:
                 got = call(config, name, scene, folder, prompt, scene["write"], resume or None, log, once)
             except Fail as err:
@@ -1960,7 +2111,13 @@ def run(args: list[str]) -> None:
                         say(f"不要对 {name} 连着重试；未点名可改用下一顺位：--to {fallbacks[0]}")
                     else:
                         say(f"不要对 {name} 连着重试；请告知用户失败原因并询问是否换人。")
+                if worktree:
+                    say("没做完，但独立目录还在，可能有它做了一半的改动：" + worktree_report(worktree))
                 raise
+    except BaseException:
+        if worktree and not member_started:  # nobody worked there yet: nothing to keep
+            drop_worktree(worktree)
+        raise
     finally:
         if temp_diff_path and os.path.exists(temp_diff_path):
             os.remove(temp_diff_path)
@@ -1971,6 +2128,8 @@ def run(args: list[str]) -> None:
         note_failure(name, "没拿到回答")
         if not explicit_to and fallbacks:
             say(f"不要对 {name} 连着重试；未点名可改用下一顺位：--to {fallbacks[0]}")
+        if worktree:
+            say("没拿到回答，但独立目录还在：" + worktree_report(worktree))
         raise Fail("没拿到回答，原因看进度日志")
 
     note_success(name, f"{name}:{got['session']}" if got["session"] else "", next_round)
@@ -1988,6 +2147,8 @@ def run(args: list[str]) -> None:
                 save(latest_cfg)
 
     print(got["answer"].rstrip())
+    if worktree:
+        print(worktree_report(worktree))
     who = config["members"][name].get("short") or name
     print(f"\n[接下来] {(scene['after'] or AFTER).rstrip('。')}。向用户汇报时，说清哪些出自 {who}、哪些你核实过。")
     if got["session"]:

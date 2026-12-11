@@ -54,6 +54,13 @@ if mode == "write_always":
         f.write("ok")
     print(json.dumps({"result": "好了", "session_id": "s-w"}))
     sys.exit(0)
+if mode == "write_feature":
+    with open("feature.txt", "w", encoding="utf-8") as f:
+        f.write("new\n")
+    with open("hello.txt", "a", encoding="utf-8") as f:
+        f.write("more\n")
+    print(json.dumps({"result": "done", "session_id": "s-feat"}))
+    sys.exit(0)
 if mode == "commit":
     with open("touched.txt", "w", encoding="utf-8") as f:
         f.write("x\n")
@@ -225,7 +232,7 @@ class SchemaAndUnitTests(unittest.TestCase):
             "tested": {},
             "scenes": {},
         }
-        old = {k: os.environ.get(k) for k in ("ANTIGRAVITY_AGENT", "ANTIGRAVITY_CONVERSATION_ID", "CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "CODEX_THREAD_ID", "CODEX_CI", "CODEX_SANDBOX")}
+        old = {k: os.environ.get(k) for k in ("ANTIGRAVITY_AGENT", "ANTIGRAVITY_CONVERSATION_ID", "CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "CODEX_THREAD_ID", "CODEX_CI", "CODEX_SANDBOX", "DSH_SESSION_ID")}
         try:
             for k in old:
                 os.environ.pop(k, None)
@@ -259,7 +266,7 @@ class CliIntegrationTests(unittest.TestCase):
 
     def run_cast(self, *args: str, extra_env: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:
         env = dict(os.environ)
-        for k in ("AGENT_CAST_ACTIVE", "ANTIGRAVITY_AGENT", "ANTIGRAVITY_CONVERSATION_ID", "CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "CODEX_THREAD_ID", "CODEX_CI", "CODEX_SANDBOX"):
+        for k in ("AGENT_CAST_ACTIVE", "ANTIGRAVITY_AGENT", "ANTIGRAVITY_CONVERSATION_ID", "CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "CODEX_THREAD_ID", "CODEX_CI", "CODEX_SANDBOX", "DSH_SESSION_ID"):
             env.pop(k, None)
         env["AGENT_CAST_CONFIG"] = str(self.cfg)
         env["PYTHONUTF8"] = "1"
@@ -570,6 +577,117 @@ class CliIntegrationTests(unittest.TestCase):
         failed = self.run_cast("run", "ask", str(self.repo), "FAIL", "--to", "o")
         self.assertEqual(failed.returncode, 2)
         self.assertIn("Unknown model", failed.stderr)
+
+    def test_any_lead_works_and_same_family_goes_last_unless_ordered(self) -> None:
+        ok = {"at": "2026-12-11", "answers": True, "writes": True}
+        members = {n: {"kind": "claude", "cmd": self.fake_claude_cmd, "short": n} for n in ("antigravity", "gemini", "claude", "codex")}
+        self.write_config({"members": members, "tested": {n: dict(ok) for n in members}, "scenes": {}})
+        # plan prefers antigravity, gemini, claude, codex: led from Antigravity, Gemini CLI (also Google) drops to last.
+        led_by_agy = self.run_cast("run", "plan", str(self.repo), "hi", "--me", "antigravity")
+        self.assertEqual(led_by_agy.returncode, 0, led_by_agy.stderr)
+        self.assertIn("已交给 claude", led_by_agy.stderr)
+        self.assertIn("claude → codex → gemini", self.run_cast("show", "--me", "antigravity").stdout)
+        # Led from Codex, the same scene goes to Gemini first; review (codex, claude, ...) goes to Claude.
+        self.assertIn("已交给 antigravity", self.run_cast("run", "plan", str(self.repo), "hi", "--me", "codex").stderr)
+        self.assertIn("已交给 claude", self.run_cast("run", "review", str(self.repo), "hi", "--me", "codex").stderr)
+        # --first keeps only the first choice: the rest still follow the defaults for whoever leads.
+        self.assertEqual(self.run_cast("set", "plan", "--first", "claude").returncode, 0)
+        self.assertEqual(json.loads(self.cfg.read_text(encoding="utf-8"))["scenes"]["plan"], {"first": "claude"})
+        self.assertIn("claude → codex → gemini", self.run_cast("show", "--me", "antigravity").stdout)
+        # A lead that is not a member here still has a known vendor.
+        del members["antigravity"]
+        self.write_config({"members": members, "tested": {n: dict(ok) for n in members}, "scenes": {}})
+        self.assertIn("已交给 claude", self.run_cast("run", "plan", str(self.repo), "hi", "--me", "antigravity").stderr)
+        self.assertIn("已交给 claude", self.run_cast("run", "plan", str(self.repo), "hi", extra_env={"ANTIGRAVITY_AGENT": "1"}).stderr)
+        # Led from DeepSeek Harness, recognised by the mark it hands to the commands it runs.
+        self.assertIn("已交给 codex", self.run_cast("run", "review", str(self.repo), "hi", extra_env={"DSH_SESSION_ID": "s1"}).stderr)
+        self.assertIn("claude → codex → gemini", self.run_cast("show", "--me", "antigravity").stdout)
+        self.assertEqual(self.run_cast("show", "--me", "nobody").returncode, 1)
+        # An order the user wrote is followed as written.
+        self.assertEqual(self.run_cast("set", "plan", "--order", "gemini,claude").returncode, 0)
+        self.assertIn("已交给 gemini", self.run_cast("run", "plan", str(self.repo), "hi", "--me", "antigravity").stderr)
+        # A hand-added member names its vendor.
+        res = self.run_cast("member", "claude-glm", "claude", sys.executable, self.fake_claude, "--family", "zhipu")
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertEqual(json.loads(self.cfg.read_text(encoding="utf-8"))["members"]["claude-glm"]["family"], "zhipu")
+        self.assertEqual(self.run_cast("member", "x", "claude", sys.executable, "--family", "Bad Name").returncode, 1)
+
+    def test_work_in_worktree_carries_lead_changes_and_reports_only_its_own(self) -> None:
+        self.write_config({
+            "members": {"w": {"kind": "claude", "cmd": self.fake_claude_cmd, "short": "W"}},
+            "tested": {"w": {"at": "2026-12-11", "answers": True, "writes": True}},
+            "scenes": {},
+        })
+        (self.repo / "hello.txt").write_text("hello\nlead edit\n", encoding="utf-8")
+        (self.repo / "draft.txt").write_text("lead draft\n", encoding="utf-8")
+        refused = self.run_cast("run", "work", str(self.repo), "do it", "--to", "w", extra_env={"MOCK_MODE": "write_feature"})
+        self.assertEqual(refused.returncode, 1)
+        self.assertIn("--worktree", refused.stderr)
+
+        res = self.run_cast("run", "work", str(self.repo), "do it", "--to", "w", "--worktree", extra_env={"MOCK_MODE": "write_feature"})
+        self.assertEqual(res.returncode, 0, res.stderr)
+        # The lead's folder is untouched; the member worked on top of the lead's unfinished changes.
+        self.assertFalse((self.repo / "feature.txt").exists())
+        self.assertEqual((self.repo / "hello.txt").read_text(encoding="utf-8"), "hello\nlead edit\n")
+        line = next(l for l in res.stdout.splitlines() if l.startswith("[独立目录] "))
+        wt = Path(line.split(" ")[1].split("（")[0])
+        self.assertEqual((wt / "hello.txt").read_text(encoding="utf-8"), "hello\nlead edit\nmore\n")
+        self.assertTrue((wt / "draft.txt").exists())
+        # The report lists only what the member changed, and its command brings exactly that back.
+        self.assertIn("feature.txt", res.stdout)
+        self.assertNotIn("draft.txt", res.stdout.split("它改了这些（对照派活前的基线）：")[1].split("验收")[0])
+        take = next(l for l in res.stdout.splitlines() if l.startswith("合回来：")).split("：", 1)[1]
+        subprocess.run(take, shell=True, check=True)
+        self.assertEqual((self.repo / "feature.txt").read_text(encoding="utf-8"), "new\n")
+        self.assertEqual((self.repo / "hello.txt").read_text(encoding="utf-8"), "hello\nlead edit\nmore\n")
+        drop = next(l for l in res.stdout.splitlines() if l.startswith("用完清理：")).split("：", 1)[1]
+        subprocess.run(drop, shell=True, check=True)
+        self.assertFalse(wt.exists())
+        self.assertEqual(self.run_cast("run", "ask", str(self.repo), "hi", "--to", "w", "--worktree").returncode, 1)
+        # Failing before the member starts leaves no checkout or branch behind.
+        bad = self.run_cast("run", "work", str(self.repo), "do it", "--to", "w", "--worktree", "--diff", "HEAD")
+        self.assertNotEqual(bad.returncode, 0)
+        listed = subprocess.run(["git", "worktree", "list"], cwd=self.repo, capture_output=True, text=True).stdout
+        self.assertEqual(len(listed.strip().splitlines()), 1, listed)
+        self.assertNotIn("cast/", subprocess.run(["git", "branch"], cwd=self.repo, capture_output=True, text=True).stdout)
+
+    def test_worktree_counts_commits_keeps_links_and_subfolder(self) -> None:
+        self.write_config({
+            "members": {"w": {"kind": "claude", "cmd": self.fake_claude_cmd, "short": "W"}},
+            "tested": {"w": {"at": "2026-12-11", "answers": True, "writes": True}},
+            "scenes": {},
+        })
+        sub = self.repo / "svc"
+        sub.mkdir()
+        (sub / "keep.txt").write_text("k\n", encoding="utf-8")
+        subprocess.run(["git", "add", "-A"], cwd=self.repo, check=True)
+        subprocess.run(["git", "commit", "-qm", "svc", "--no-verify"], cwd=self.repo, check=True)
+        if os.name != "nt":
+            os.symlink("hello.txt", self.repo / "link.txt")
+            os.symlink(str(self.repo / "hello.txt"), self.repo / "abs_link.txt")
+        res = self.run_cast("run", "work", str(sub), "do it", "--to", "w", "--worktree", extra_env={"MOCK_MODE": "commit"})
+        self.assertEqual(res.returncode, 3, res.stderr)  # it committed: the guard still trips
+        line = next(l for l in res.stdout.splitlines() if l.startswith("[独立目录] "))
+        folder = Path(line.split(" ")[1].split("（")[0])
+        self.assertEqual(folder.name, "svc")  # follow-ups stay in the subfolder that was asked for
+        self.assertIn("touched.txt", res.stdout)  # what it committed is still reported
+        self.assertIn("提交了 1 次", res.stdout)
+        if os.name != "nt":
+            self.assertTrue((folder.parent / "link.txt").is_symlink())
+            # an absolute link into the lead's checkout now points into the separate one
+            self.assertEqual(os.path.realpath(folder.parent / "abs_link.txt"), os.path.realpath(folder.parent / "hello.txt"))
+        drop = next(l for l in res.stdout.splitlines() if l.startswith("用完清理：")).split("：", 1)[1]
+        subprocess.run(drop, shell=True, check=True)
+
+    def test_agy_reason_on_stderr_is_reported(self) -> None:
+        agy = write_exec(self.root / "fake_agy.py", "#!/usr/bin/env python3\nimport sys\nprint('starting')\n"
+                         "print('Error: disabled for violation of Terms of Service', file=sys.stderr)\nsys.exit(1)\n")
+        self.write_config({"members": {"g": {"kind": "agy", "cmd": [sys.executable, agy], "short": "G"}},
+                           "tested": {}, "scenes": {}})
+        res = self.run_cast("run", "ask", str(self.repo), "hi", "--to", "g")
+        self.assertEqual(res.returncode, 2)
+        self.assertIn("violation of Terms", res.stderr)
+        self.assertIn("不要重试", res.stderr)
 
     def test_reset_removes_config_and_state(self) -> None:
         self.write_config({"members": {}, "tested": {}, "scenes": {}})
