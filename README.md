@@ -16,6 +16,8 @@
 
 </div>
 
+> **Muse 桌面版支持分支** · 在 Mac 上对 Codex 说「让 Muse 看看这个方案」，由 Codex 操作已登录的 Muse 旁聊并读回回复。请按 [Muse 版安装说明](./agent-cast/README.md#安装) 指定本分支。下方通用安装命令指向上游版本。
+
 都是在自己项目里跑通了一段时间，确实省事，才搬出来开源的。没什么花活，就是几个挺实用的东西。
 
 这里的每个 Skill 都是 Agent 能直接加载的结构化指令集，遵循 [Agent Skills](https://agentskills.io) 开放标准。Claude Code、Codex、Qoder、Kimi Code、iFlow、CodeBuddy、Cursor 等 40+ 支持该标准的 Agent 都能装。

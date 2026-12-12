@@ -4,7 +4,13 @@
 
 你只管像平时一样开口。找谁、怎么交代、回来怎么核对，主助手自己会处理好。
 
-前提很简单：想叫来配合的 AI 工具，得先在电脑上装好它的命令行版本并登录好（只有网页版的不行）。
+命令行成员需要先安装并登录对应的命令行工具。本分支另外支持在 Mac 上通过 Codex 使用 Muse 桌面版。
+
+## 用 Codex 询问 Muse
+
+在 Mac 上登录 `/Applications/Muse.app`，并使用有电脑操作能力的 Codex。直接说「让 Muse 看看这个方案，找出最可能影响报名率的两个问题」。Codex 默认新建旁聊，只发送本次指定的文字，用任务标记核对回复，再把结果带回来。消息会保存在你的 Muse 账号里。
+
+点名 Muse 可以问问题、独立出方案、评估方案、审阅指定的代码改动。桌面模式只请求文字回复。终端运行 `cast.py run ask . - --to muse` 从标准输入准备消息，返回 `pending_desktop`。实际发送和读取依赖 Codex 操作可见的 Muse 窗口。详见 [旁聊流程](references/muse.md)。
 
 ## 平时怎么用
 
@@ -21,16 +27,16 @@
 
 ## 安装
 
-直接对你正在用的 AI 助手说这句话就行（打不开链接的话，也可以去 [Releases](https://github.com/KKKKhazix/khazix-skills/releases) 下载 `agent-cast` 独立包交给它）：
+安装带 Muse 支持的版本时，可以直接对 Codex 说下面这句话。
 
 ```text
-帮我安装这个 skill：https://github.com/KKKKhazix/khazix-skills/tree/main/agent-cast
+请用 skill-installer 从 GitHub 仓库 unbobby/khazix-skills 安装 agent-cast 目录，分支名为 feat/muse-desktop-support，请把完整分支名作为 ref 传入。
 ```
 
 如果你想同时在多个工具里用，推荐放在 `~/.agents/skills/agent-cast`，再用软链接挂给其他工具，以后更新一份就行，配置本身也是共用的：
 
 ```bash
-git clone --depth 1 https://github.com/KKKKhazix/khazix-skills.git /tmp/khazix-skills \
+git clone --depth 1 -b feat/muse-desktop-support https://github.com/unbobby/khazix-skills.git /tmp/khazix-skills \
   && mkdir -p ~/.agents/skills \
   && cp -R /tmp/khazix-skills/agent-cast ~/.agents/skills/agent-cast \
   && rm -rf /tmp/khazix-skills
