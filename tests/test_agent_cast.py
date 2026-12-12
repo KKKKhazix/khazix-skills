@@ -12,6 +12,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 ROOT = REPO_ROOT / "agent-cast"
@@ -155,6 +156,36 @@ def init_git_repo(folder: Path) -> None:
 
 
 class SchemaAndUnitTests(unittest.TestCase):
+    def test_muse_handoff_uses_only_selected_text(self) -> None:
+        config = {"members": {}, "tested": {}, "scenes": {}}
+        markers = set()
+        for scene in ("ask", "plan", "check", "review"):
+            with self.subTest(scene=scene), patch.object(cast, "load", return_value=config), \
+                    patch.object(cast, "muse_installed", return_value=True), \
+                    patch.object(sys, "stdin", io.StringIO("first line\nsecond line")), \
+                    patch.object(cast, "collect_diff") as collect, \
+                    patch.object(cast, "call") as launch, \
+                    contextlib.redirect_stdout(io.StringIO()) as output:
+                cast.run([scene, str(ROOT), "-", "--to", "muse"])
+                handoff = json.loads(output.getvalue())
+                self.assertEqual(handoff["status"], "pending_desktop")
+                self.assertIn("first line\nsecond line", handoff["prompt"])
+                self.assertNotIn(str(ROOT), handoff["prompt"])
+                self.assertIn(handoff["marker"], handoff["prompt"])
+                markers.add(handoff["marker"])
+                collect.assert_not_called()
+                launch.assert_not_called()
+        self.assertEqual(len(markers), 4)
+        self.assertEqual(config["tested"], {})
+
+    def test_muse_rejects_write_and_missing_app(self) -> None:
+        with patch.object(cast, "muse_installed", return_value=True):
+            with self.assertRaises(cast.Fail):
+                cast.prepare_muse(cast.scene_of("work"), "edit")
+        with patch.object(cast, "muse_installed", return_value=False):
+            with self.assertRaises(cast.Fail):
+                cast.prepare_muse(cast.scene_of("ask"), "hello")
+
     def test_load_real_agents_registry(self) -> None:
         specs = cast.load_agents_registry()
         ids = {s["id"] for s in specs}

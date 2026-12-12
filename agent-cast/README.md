@@ -4,7 +4,13 @@
 
 你只管像平时一样开口。找谁、怎么交代、回来怎么核对，主助手自己会处理好。
 
-前提很简单：想叫来配合的 AI 工具，得先在电脑上装好它的命令行版本并登录好（只有网页版的不行）。
+命令行成员需要先安装并登录对应的命令行工具。在 Mac 上也可以通过 Codex 使用 Muse 桌面版。
+
+## 用 Codex 询问 Muse
+
+在 Mac 上登录 `/Applications/Muse.app`，并使用有电脑操作能力的 Codex。直接说「让 Muse 看看这个方案，找出最可能影响报名率的两个问题」。Codex 默认新建旁聊，只发送本次指定的文字，用任务标记核对回复，再把结果带回来。消息会保存在你的 Muse 账号里。
+
+点名 Muse 可以问问题、独立出方案、评估方案、审阅指定的代码改动。桌面模式只请求文字回复。终端运行 `cast.py run ask . - --to muse` 从标准输入准备消息，返回 `pending_desktop`。实际发送和读取依赖 Codex 操作可见的 Muse 窗口。详见 [旁聊流程](references/muse.md)。
 
 ## 平时怎么用
 
@@ -21,7 +27,7 @@
 
 ## 安装
 
-直接对你正在用的 AI 助手说这句话就行（打不开链接的话，也可以去 [Releases](https://github.com/KKKKhazix/khazix-skills/releases) 下载 `agent-cast` 独立包交给它）：
+在 GitHub 打开希望安装的版本，然后把该版本的 `agent-cast` 目录链接交给 Codex。安装 Fork 或开发分支时，请提供仓库名和完整分支名。安装上游主分支可使用下面这句话。
 
 ```text
 帮我安装这个 skill：https://github.com/KKKKhazix/khazix-skills/tree/main/agent-cast

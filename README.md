@@ -101,6 +101,7 @@ codex plugin add khazix-skills@khazix-skills
 - “这块交给 Codex 来做”：给它一个干净的独立副本干活，不碰当前文件，验收没问题再合进来
 - “让 GPT 审一下刚才的改动”：自动带上未提交改动和新建文件，按轻重列出问题，主助手回代码核实后再处理
 - “问问 Gemini 怎么看”：卡壳或拿不准时听听另一个模型的意见；点两个模型就会并行独立看、互不干扰
+- “让 Muse 看看这个方案”：在支持电脑操作的 Codex 中，使用已登录的 macOS Muse 桌面版发送任务并读回回复。 [Muse 桌面版用法](./agent-cast/README.md#用-codex-询问-muse)
 
 **开箱即用，随时扩展**
 
@@ -110,7 +111,7 @@ codex plugin add khazix-skills@khazix-skills
 
 **几点说明**
 
-- macOS / Linux / Windows 都能用（需要 Python 3.9+）：15 个工具都在 macOS 上实机跑通过，Windows 和 Linux 已做跨平台适配并过了三端测试；注意要叫来配合的工具必须先装好命令行版并登录，光有网页版不行。
+- 命令行成员适用于 macOS、Linux 和 Windows，需要 Python 3.9+ 及对应工具的登录状态。这 15 个工具已在 macOS 实机跑过，Windows 和 Linux 已完成适配和测试。
 - 只读场景靠提示约束加事后比对目录，不是系统级的硬隔离，**别拿它去审来历不明的外部代码或陌生仓库**。
 - 配置存在 `~/.config/agent-cast/`，多个助手共用一份，里面不存任何密钥。
 
