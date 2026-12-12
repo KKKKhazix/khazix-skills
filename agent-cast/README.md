@@ -4,7 +4,7 @@
 
 你只管像平时一样开口。找谁、怎么交代、回来怎么核对，主助手自己会处理好。
 
-命令行成员需要先安装并登录对应的命令行工具。本分支另外支持在 Mac 上通过 Codex 使用 Muse 桌面版。
+命令行成员需要先安装并登录对应的命令行工具。在 Mac 上也可以通过 Codex 使用 Muse 桌面版。
 
 ## 用 Codex 询问 Muse
 
@@ -27,16 +27,16 @@
 
 ## 安装
 
-安装带 Muse 支持的版本时，可以直接对 Codex 说下面这句话。
+在 GitHub 打开希望安装的版本，然后把该版本的 `agent-cast` 目录链接交给 Codex。安装 Fork 或开发分支时，请提供仓库名和完整分支名。安装上游主分支可使用下面这句话。
 
 ```text
-请用 skill-installer 从 GitHub 仓库 unbobby/khazix-skills 安装 agent-cast 目录，分支名为 feat/muse-desktop-support，请把完整分支名作为 ref 传入。
+帮我安装这个 skill：https://github.com/KKKKhazix/khazix-skills/tree/main/agent-cast
 ```
 
 如果你想同时在多个工具里用，推荐放在 `~/.agents/skills/agent-cast`，再用软链接挂给其他工具，以后更新一份就行，配置本身也是共用的：
 
 ```bash
-git clone --depth 1 -b feat/muse-desktop-support https://github.com/unbobby/khazix-skills.git /tmp/khazix-skills \
+git clone --depth 1 https://github.com/KKKKhazix/khazix-skills.git /tmp/khazix-skills \
   && mkdir -p ~/.agents/skills \
   && cp -R /tmp/khazix-skills/agent-cast ~/.agents/skills/agent-cast \
   && rm -rf /tmp/khazix-skills
