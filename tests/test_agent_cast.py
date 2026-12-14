@@ -23,7 +23,7 @@ import lint_agent_cast as lint_skill  # noqa: E402
 
 
 FAKE_CLAUDE_SCRIPT = r"""#!/usr/bin/env python3
-import json, os, sys
+import os, sys
 args = sys.argv[1:]
 prompt = sys.stdin.read()
 mode = os.environ.get("MOCK_MODE", "ok")
@@ -118,7 +118,7 @@ for raw in sys.stdin:
 
 
 FAKE_ZCODE_SCRIPT = r"""#!/usr/bin/env python3
-import json, os, sys
+import os, sys
 args = sys.argv[1:]
 prompt = args[args.index("-p") + 1]
 cwd = args[args.index("--cwd") + 1]
@@ -667,6 +667,46 @@ class CliIntegrationTests(unittest.TestCase):
         self.assertIn("还没登录", why)
         self.assertIn("Not logged in", why)
         self.assertNotIn("sandbox", why)
+
+    def test_codex_sandbox_follows_scene_access(self) -> None:
+        # Fake Codex: reports the sandbox it was asked for (or a forced one) in its header
+        # and echoes it in the answer, so the test pins both the flag and the header check.
+        fake_codex = write_exec(
+            self.root / "fake_codex.py",
+            "#!/usr/bin/env python3\n"
+            "import os, sys\n"
+            "args = sys.argv[1:]\n"
+            "sys.stdin.read()\n"
+            "asked = next(a.split('=', 1)[1].strip('\"') for a in args if a.startswith('sandbox_mode='))\n"
+            "reported = os.environ.get('FAKE_CODEX_REPORTED_SANDBOX', asked)\n"
+            "print(f'sandbox: {reported}', file=sys.stderr)\n"
+            "for key, label in (('model=', 'model'), ('model_reasoning_effort=', 'reasoning effort')):\n"
+            "    hit = [a.split('=', 1)[1].strip('\"') for a in args if a.startswith(key)]\n"
+            "    if hit:\n"
+            "        print(f'{label}: {hit[0]}', file=sys.stderr)\n"
+            "print('session id: fake-1', file=sys.stderr)\n"
+            "out = args[args.index('-o') + 1]\n"
+            "open(out, 'w', encoding='utf-8').write(f'sandbox={asked}')\n",
+        )
+        self.write_config({
+            "members": {"codex": {"kind": "codex", "cmd": [sys.executable, fake_codex], "short": "GPT"}},
+            "tested": {"codex": {"at": "2026-12-10", "answers": True, "writes": True}},
+            "scenes": {},
+        })
+        for scene in ("plan", "check", "review", "ask"):
+            res = self.run_cast("run", scene, str(self.repo), "hi", "--to", "codex")
+            self.assertEqual(res.returncode, 0, f"{scene}: {res.stderr}")
+            self.assertIn("sandbox=read-only", res.stdout, scene)
+        res = self.run_cast("run", "work", str(self.repo), "hi", "--to", "codex")
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertIn("sandbox=workspace-write", res.stdout)
+        # A read scene whose Codex actually ran writable must trip the guardrail, not pass clean.
+        res = self.run_cast(
+            "run", "check", str(self.repo), "hi", "--to", "codex",
+            extra_env={"FAKE_CODEX_REPORTED_SANDBOX": "workspace-write"},
+        )
+        self.assertEqual(res.returncode, 3, res.stderr)
+        self.assertIn("sandbox", res.stderr)
 
     def test_resume_handles_colons_in_session_id_and_rejects_mismatch(self) -> None:
         self.write_config({

@@ -940,7 +940,9 @@ def call_codex(
     log: TextIO,
     deadline: float,
 ) -> CallResult:
-    sandbox = "workspace-write"  # the same in every scene: what it may do is said in the prompt
+    # The scene's access is enforced by Codex itself, not just said in the prompt:
+    # a read scene gets a read-only sandbox, only a write scene may modify the folder.
+    sandbox = "workspace-write" if write else "read-only"
     fd, out = tempfile.mkstemp(prefix="cast-answer.")
     os.close(fd)
     try:
