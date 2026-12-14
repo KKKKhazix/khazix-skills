@@ -10,6 +10,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -393,6 +394,62 @@ class CliIntegrationTests(unittest.TestCase):
         state = json.loads((self.cfg.parent / "state.json").read_text(encoding="utf-8"))
         self.assertIn("a", state["failed"])  # b finishing later did not wipe it
         self.assertIn("b:s-slow", state["rounds"])
+
+    def test_same_member_concurrent_run_is_rejected_not_spawned(self) -> None:
+        self.write_config({
+            "members": {
+                "a": {"kind": "claude", "cmd": self.fake_claude_cmd, "short": "A"},
+                "b": {"kind": "claude", "cmd": self.fake_claude_cmd, "short": "B"},
+            },
+            "tested": {
+                "a": {"at": "2026-12-09", "answers": True, "writes": True},
+                "b": {"at": "2026-12-09", "answers": True, "writes": True},
+            },
+            "scenes": {},
+        })
+        env = {k: v for k, v in os.environ.items() if k != "AGENT_CAST_ACTIVE" and not k.startswith(("CLAUDE", "CODEX", "ANTIGRAVITY"))}
+        env.update(AGENT_CAST_CONFIG=str(self.cfg), MOCK_MODE="slow_ok", PYTHONUTF8="1")
+        slow = subprocess.Popen(
+            [sys.executable, str(CAST_PY), "run", "ask", str(self.repo), "hi", "--to", "a"],
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="replace", env=env,
+        )
+        try:
+            lock_file = self.cfg.parent / "locks" / "a.lock"
+            for _ in range(100):
+                if lock_file.exists() and lock_file.stat().st_size > 1:
+                    break
+                time.sleep(0.05)
+            second = self.run_cast("run", "check", str(self.repo), "hi", "--to", "a")
+            self.assertEqual(second.returncode, 2, second.stderr)
+            self.assertIn("正在跑", second.stderr)
+            self.assertIn("ask", second.stderr)  # names the scene already running
+            # A different member is not blocked by a's lock.
+            other = self.run_cast("run", "ask", str(self.repo), "hi", "--to", "b", extra_env={"MOCK_MODE": "ok"})
+            self.assertEqual(other.returncode, 0, other.stderr)
+            out, err = slow.communicate(timeout=30)
+        finally:
+            slow.kill()
+        self.assertEqual(slow.returncode, 0, err)
+        # Being turned away is not a failure of the member: no cooldown note for a.
+        state_path = self.cfg.parent / "state.json"
+        state = json.loads(state_path.read_text(encoding="utf-8")) if state_path.exists() else {}
+        self.assertNotIn("a", state.get("failed", {}))
+        # And once the first run is done, the same member can be called again.
+        again = self.run_cast("run", "ask", str(self.repo), "hi", "--to", "a", extra_env={"MOCK_MODE": "ok"})
+        self.assertEqual(again.returncode, 0, again.stderr)
+
+    def test_stale_member_lock_file_does_not_block(self) -> None:
+        self.write_config({
+            "members": {"a": {"kind": "claude", "cmd": self.fake_claude_cmd, "short": "A"}},
+            "tested": {"a": {"at": "2026-12-09", "answers": True, "writes": True}},
+            "scenes": {},
+        })
+        # A lock file left behind by a crashed run: metadata present, nobody holding the OS lock.
+        lock_file = self.cfg.parent / "locks" / "a.lock"
+        lock_file.parent.mkdir(parents=True, exist_ok=True)
+        lock_file.write_text(' {"pid": 999999, "scene": "ask", "folder": "/gone", "started_at": 0}', encoding="utf-8")
+        res = self.run_cast("run", "ask", str(self.repo), "hi", "--to", "a", extra_env={"MOCK_MODE": "ok"})
+        self.assertEqual(res.returncode, 0, res.stderr)
 
     def test_max_rounds_delivers_resume_prompt_and_blocks_third_round(self) -> None:
         self.write_config({
