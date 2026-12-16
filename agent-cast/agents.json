@@ -13,5 +13,6 @@
   {"id": "codebuddy", "short": "CodeBuddy", "name": "CodeBuddy（腾讯）", "kind": "acp", "find": ["codebuddy", "cbc"], "args": ["--acp"], "tested": "2026-12 在 macOS 上实测过"},
   {"id": "qwen", "short": "通义千问", "name": "Qwen Code（通义千问）", "kind": "acp", "find": ["qwen"], "args": ["--acp"], "tested": "2026-12 在 macOS 上实测过"},
   {"id": "kimi", "short": "Kimi Code", "name": "Kimi Code（月之暗面）", "kind": "acp", "find": ["kimi"], "args": ["acp"], "tested": "2026-12 在 macOS 上实测过", "login": ["login"]},
-  {"id": "minimax", "short": "MiniMax", "name": "MiniMax Code", "kind": "acp", "find": ["mcode"], "args": ["acp"], "tested": "2026-12 在 macOS 上实测过", "login": ["login"]}
+  {"id": "minimax", "short": "MiniMax", "name": "MiniMax Code", "kind": "acp", "find": ["mcode"], "args": ["acp"], "tested": "2026-12 在 macOS 上实测过", "login": ["login"]},
+  {"id": "workbuddy", "short": "WorkBuddy", "name": "WorkBuddy（豆包工作）", "kind": "acp", "find": ["workbuddy"], "args": ["--acp"], "tested": "2026-12 在 macOS 上实测过"}
 ]

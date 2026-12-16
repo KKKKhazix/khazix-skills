@@ -161,6 +161,7 @@ class SchemaAndUnitTests(unittest.TestCase):
         self.assertIn("codex", ids)
         self.assertIn("claude", ids)
         self.assertIn("antigravity", ids)
+        self.assertIn("workbuddy", ids)
 
     def test_validate_agent_spec_rejects_bad_login_and_kind(self) -> None:
         with self.assertRaises(cast.Fail):
