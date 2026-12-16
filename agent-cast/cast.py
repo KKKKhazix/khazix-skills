@@ -139,6 +139,9 @@ MAX_INLINE_DIFF_BYTES = 60000
 MAX_CLI_PROMPT_BYTES = 20000 if os.name == "nt" else 100000
 CMD_SPECIAL_RE = re.compile(r"[\r\n&|<>^%]")
 HEARTBEAT = float(os.environ.get("AGENT_CAST_HEARTBEAT", "60"))  # seconds between "still waiting" lines
+AGY_START_GAP = 4.0  # seconds to serialize concurrent `agy` launches across startup/auth/keyring refresh
+MAX_AGY_START_GAP = 60.0
+_AGY_LAUNCH_THREAD_LOCK = threading.Lock()
 HOST_SESSION_VARS: tuple[str, ...] = (
     "ANTIGRAVITY_AGENT",
     "ANTIGRAVITY_CONVERSATION_ID",
@@ -189,9 +192,12 @@ def lock_path() -> str:
     return os.path.join(os.path.dirname(config_path()), ".cast.lock")
 
 
+def agy_lock_path() -> str:
+    return os.path.join(os.path.dirname(config_path()), ".agy-launch.lock")
+
+
 @contextlib.contextmanager
-def state_lock() -> Iterator[None]:
-    path = lock_path()
+def _file_lock(path: str, timeout: float = 30.0) -> Iterator[None]:
     os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
     with open(path, "a+b") as lock_file:
         if fcntl is not None:
@@ -202,13 +208,13 @@ def state_lock() -> Iterator[None]:
                 lock_file.write(b" ")
                 lock_file.flush()
             lock_file.seek(0)
-            deadline = time.time() + 30.0
+            deadline = time.monotonic() + max(0.0, timeout)
             while True:
                 try:
                     msvcrt.locking(lock_file.fileno(), msvcrt.LK_NBLCK, 1)
                     break
                 except OSError:
-                    if time.time() >= deadline:
+                    if time.monotonic() >= deadline:
                         raise
                     time.sleep(0.05)
         try:
@@ -222,6 +228,12 @@ def state_lock() -> Iterator[None]:
                     msvcrt.locking(lock_file.fileno(), msvcrt.LK_UNLCK, 1)
                 except OSError:
                     pass
+
+
+@contextlib.contextmanager
+def state_lock() -> Iterator[None]:
+    with _file_lock(lock_path()):
+        yield
 
 
 def write_json_atomic(path: str, data: Any) -> None:
@@ -297,6 +309,18 @@ def retry_cooldown_seconds() -> float:
         except ValueError:
             pass
     return RETRY_COOLDOWN
+
+
+def agy_start_gap_seconds() -> float:
+    raw = os.environ.get("AGENT_CAST_AGY_START_GAP")
+    if raw is not None:
+        try:
+            value = float(raw)
+            if math.isfinite(value) and value >= 0:
+                return min(value, MAX_AGY_START_GAP)
+        except ValueError:
+            pass
+    return AGY_START_GAP
 
 
 def validate_timeout_minutes(raw: Any) -> float:
@@ -878,35 +902,71 @@ def _terminate_process(proc: subprocess.Popen[str]) -> None:
 def _run_subprocess(
     args: list[str],
     *,
-    cwd: str,
+    cwd: Optional[str],
     env: dict[str, str],
     stdin_data: Optional[str],
-    stderr: TextIO,
+    stderr: Optional[TextIO],
     timeout: float,
+    capture_stdout: bool = True,
+    startup_lock: Optional[str] = None,
+    startup_hold: float = 0.0,
+    thread_lock: Optional[threading.Lock] = None,
 ) -> tuple[int, str]:
     launch = _normalize_launch_cmd(args)
+    use_gate = bool(startup_lock and startup_hold > 0)
+    with contextlib.ExitStack() as stack:
+        if use_gate:
+            if thread_lock is not None:
+                stack.enter_context(thread_lock)
+            assert startup_lock is not None
+            stack.enter_context(_file_lock(startup_lock, timeout=max(30.0, timeout)))
+        try:
+            proc = subprocess.Popen(
+                launch,
+                cwd=cwd,
+                env=env,
+                stdin=subprocess.PIPE if stdin_data is not None else subprocess.DEVNULL,
+                stdout=subprocess.PIPE if capture_stdout else None,
+                stderr=stderr,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                start_new_session=(os.name == "posix"),
+            )
+        except OSError as err:
+            if err.errno == errno.E2BIG or getattr(err, "winerror", None) == 206:
+                raise Fail("任务内容超过系统单条命令的长度上限，请精简任务后再试", 1)
+            raise
+        started_at = time.monotonic()
+        if use_gate:
+            hold = min(startup_hold, max(0.0, timeout))
+            if hold > 0:
+                try:
+                    proc.wait(timeout=hold)
+                except subprocess.TimeoutExpired:
+                    pass
+                except BaseException:
+                    _terminate_process(proc)
+                    for stream in (proc.stdin, proc.stdout):
+                        if stream is not None:
+                            with contextlib.suppress(OSError):
+                                stream.close()
+                    raise
+    remaining = max(0.0, timeout - (time.monotonic() - started_at))
     try:
-        proc = subprocess.Popen(
-            launch,
-            cwd=cwd,
-            env=env,
-            stdin=subprocess.PIPE if stdin_data is not None else subprocess.DEVNULL,
-            stdout=subprocess.PIPE,
-            stderr=stderr,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            start_new_session=(os.name == "posix"),
-        )
-    except OSError as err:
-        if err.errno == errno.E2BIG or getattr(err, "winerror", None) == 206:
-            raise Fail("任务内容超过系统单条命令的长度上限，请精简任务后再试", 1)
-        raise
-    try:
-        stdout, _ = proc.communicate(stdin_data, timeout=timeout)
+        if proc.poll() is not None:
+            stdout, _ = proc.communicate(stdin_data, timeout=max(1.0, remaining))
+        elif remaining <= 0:
+            raise subprocess.TimeoutExpired(launch, timeout)
+        else:
+            stdout, _ = proc.communicate(stdin_data, timeout=remaining)
         return proc.returncode, stdout or ""
     except BaseException:
         _terminate_process(proc)
+        for stream in (proc.stdin, proc.stdout):
+            if stream is not None:
+                with contextlib.suppress(OSError):
+                    stream.close()
         raise
 
 
@@ -1063,6 +1123,9 @@ def call_agy(
             stdin_data=None,
             stderr=log,
             timeout=max(1.0, deadline - time.time()) + 60,
+            startup_lock=agy_lock_path(),
+            startup_hold=agy_start_gap_seconds(),
+            thread_lock=_AGY_LAUNCH_THREAD_LOCK,
         )
     finally:
         if temp_prompt and os.path.exists(temp_prompt):
@@ -1724,9 +1787,20 @@ def models(args: list[str]) -> None:
     member = config["members"][args[0]]
     program = newest(member["cmd"][0]) or member["cmd"][0]
     if member["kind"] == "agy":
-        print("这个工具的模型名自带思考深度（结尾的 low、medium、high、xhigh）：")
+        print("这个工具的模型名自带思考深度（结尾的 low、medium、high、xhigh）：", flush=True)
         try:
-            subprocess.run(_normalize_launch_cmd([program, "models"]), env=environment(member), timeout=60)
+            _run_subprocess(
+                [program] + member["cmd"][1:] + ["models"],
+                cwd=None,
+                env=environment(member),
+                stdin_data=None,
+                stderr=None,
+                timeout=60.0,
+                capture_stdout=False,
+                startup_lock=agy_lock_path(),
+                startup_hold=agy_start_gap_seconds(),
+                thread_lock=_AGY_LAUNCH_THREAD_LOCK,
+            )
         except FileNotFoundError:
             raise Fail(f"找不到 {args[0]} 的程序：{program}，重新跑一次 setup", 1)
         except subprocess.TimeoutExpired:

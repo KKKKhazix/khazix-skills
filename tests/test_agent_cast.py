@@ -10,6 +10,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -135,6 +136,30 @@ if "FAIL" in prompt:
     sys.exit(1)
 pick = lambda flag: args[args.index(flag) + 1] if flag in args else "-"
 print(json.dumps({"ok": True, "final": f"exec={args[:2] == ['agent', 'exec']};model={pick('--model')};thinking={pick('--thinking')};stdin={len(prompt) > 0}"}))
+"""
+
+
+FAKE_AGY_SCRIPT = r"""#!/usr/bin/env python3
+import json, os, sys, time
+args = sys.argv[1:]
+started = time.time()
+sleep_s = float(os.environ.get("MOCK_AGY_SLEEP", "0"))
+if sleep_s > 0:
+    time.sleep(sleep_s)
+ended = time.time()
+trace_dir = os.environ.get("MOCK_AGY_TRACE_DIR")
+tag = os.environ.get("MOCK_AGY_TAG") or ("models" if args[:1] == ["models"] else "run")
+if trace_dir:
+    out_path = os.path.join(trace_dir, f"{os.getpid()}.json")
+    with open(out_path, "w", encoding="utf-8") as f:
+        json.dump({"tag": tag, "start": started, "end": ended, "pid": os.getpid()}, f)
+if args[:1] == ["models"]:
+    print("demo-model-high")
+    sys.exit(0)
+if os.environ.get("MOCK_AGY_WRITE"):
+    with open("probe.txt", "w", encoding="utf-8") as f:
+        f.write("ok")
+print(json.dumps({"response": f"ok:{tag}", "conversation_id": f"agy-{tag}"}))
 """
 
 
@@ -892,6 +917,138 @@ class CliIntegrationTests(unittest.TestCase):
         finally:
             if os.path.exists(temp_path):
                 os.remove(temp_path)
+
+    def test_agy_start_gap_seconds_validation(self) -> None:
+        old = os.environ.get("AGENT_CAST_AGY_START_GAP")
+        try:
+            os.environ.pop("AGENT_CAST_AGY_START_GAP", None)
+            self.assertEqual(cast.agy_start_gap_seconds(), cast.AGY_START_GAP)
+            for raw, expected in (
+                ("0", 0.0),
+                ("1.5", 1.5),
+                ("999", cast.MAX_AGY_START_GAP),
+                ("-2", cast.AGY_START_GAP),
+                ("nan", cast.AGY_START_GAP),
+                ("inf", cast.AGY_START_GAP),
+                ("not-a-number", cast.AGY_START_GAP),
+            ):
+                os.environ["AGENT_CAST_AGY_START_GAP"] = raw
+                self.assertEqual(cast.agy_start_gap_seconds(), expected, raw)
+        finally:
+            if old is None:
+                os.environ.pop("AGENT_CAST_AGY_START_GAP", None)
+            else:
+                os.environ["AGENT_CAST_AGY_START_GAP"] = old
+
+    def test_agy_launch_gate_staggers_startup_across_processes_and_members(self) -> None:
+        fake_agy = write_exec(self.root / "fake_agy.py", FAKE_AGY_SCRIPT)
+        trace_dir = self.root / "agy-trace"
+        trace_dir.mkdir()
+        self.write_config({
+            "members": {
+                "antigravity": {"kind": "agy", "cmd": [sys.executable, fake_agy], "short": "Gemini"},
+                "claude": {"kind": "agy", "cmd": [sys.executable, fake_agy], "short": "Claude"},
+            },
+            "tested": {
+                "antigravity": {"at": "2026-12-09", "answers": True, "writes": True},
+                "claude": {"at": "2026-12-09", "answers": True, "writes": True},
+            },
+            "scenes": {},
+        })
+        base_env = {k: v for k, v in os.environ.items() if k != "AGENT_CAST_ACTIVE" and not k.startswith(("CLAUDE", "CODEX", "ANTIGRAVITY"))}
+        base_env.update(
+            AGENT_CAST_CONFIG=str(self.cfg),
+            AGENT_CAST_AGY_START_GAP="1.0",
+            MOCK_AGY_SLEEP="2.5",
+            MOCK_AGY_TRACE_DIR=str(trace_dir),
+            PYTHONUTF8="1",
+        )
+        p1 = subprocess.Popen(
+            [sys.executable, str(CAST_PY), "run", "ask", str(self.repo), "hi", "--to", "antigravity"],
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="replace",
+            env={**base_env, "MOCK_AGY_TAG": "gemini"},
+        )
+        p2 = subprocess.Popen(
+            [sys.executable, str(CAST_PY), "run", "ask", str(self.repo), "hi", "--to", "claude"],
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="replace",
+            env={**base_env, "MOCK_AGY_TAG": "claude"},
+        )
+        try:
+            _, err1 = p1.communicate(timeout=30)
+            _, err2 = p2.communicate(timeout=30)
+        finally:
+            for proc in (p1, p2):
+                if proc.poll() is None:
+                    proc.kill()
+                    proc.wait(timeout=5)
+        self.assertEqual(p1.returncode, 0, err1)
+        self.assertEqual(p2.returncode, 0, err2)
+        events = sorted(
+            (json.loads(p.read_text(encoding="utf-8")) for p in trace_dir.glob("*.json")),
+            key=lambda e: e["start"],
+        )
+        self.assertEqual(len(events), 2)
+        # Second launch must wait for the startup gate, yet still run concurrently once the gate opens.
+        self.assertGreaterEqual(events[1]["start"] - events[0]["start"], 0.6)
+        self.assertLess(events[1]["start"], events[0]["end"])
+        self.assertTrue((self.cfg.parent / ".agy-launch.lock").exists())
+
+    def test_agy_launch_gate_releases_early_on_fast_exit_and_covers_models_and_test(self) -> None:
+        fake_agy = write_exec(self.root / "fake_agy.py", FAKE_AGY_SCRIPT)
+        trace_dir = self.root / "agy-fast-trace"
+        trace_dir.mkdir()
+        self.write_config({
+            "members": {
+                "a": {"kind": "agy", "cmd": [sys.executable, fake_agy], "short": "A"},
+                "b": {"kind": "agy", "cmd": [sys.executable, fake_agy], "short": "B"},
+            },
+            "tested": {},
+            "scenes": {},
+        })
+        t0 = time.monotonic()
+        res = self.run_cast(
+            "models", "a",
+            extra_env={"AGENT_CAST_AGY_START_GAP": "10", "MOCK_AGY_SLEEP": "0"},
+        )
+        elapsed = time.monotonic() - t0
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertIn("demo-model-high", res.stdout)
+        self.assertTrue((self.cfg.parent / ".agy-launch.lock").exists())
+        self.assertLess(elapsed, 4.0)
+
+        # Overall timeout shorter than startup_hold must still fire promptly and release the gate.
+        t1 = time.monotonic()
+        with self.assertRaises(subprocess.TimeoutExpired):
+            cast._run_subprocess(
+                [sys.executable, fake_agy],
+                cwd=str(self.repo),
+                env={**os.environ, "MOCK_AGY_SLEEP": "5"},
+                stdin_data=None,
+                stderr=None,
+                timeout=0.3,
+                startup_lock=str(self.cfg.parent / ".agy-launch.lock"),
+                startup_hold=10.0,
+            )
+        self.assertLess(time.monotonic() - t1, 3.0)
+
+        # `test a b` runs probes in parallel threads inside one process; startups must still be staggered.
+        test_res = self.run_cast(
+            "test", "a", "b",
+            extra_env={
+                "AGENT_CAST_AGY_START_GAP": "0.8",
+                "MOCK_AGY_SLEEP": "2.2",
+                "MOCK_AGY_WRITE": "1",
+                "MOCK_AGY_TRACE_DIR": str(trace_dir),
+            },
+        )
+        self.assertEqual(test_res.returncode, 0, test_res.stderr)
+        events = sorted(
+            (json.loads(p.read_text(encoding="utf-8")) for p in trace_dir.glob("*.json")),
+            key=lambda e: e["start"],
+        )
+        self.assertEqual(len(events), 2)
+        self.assertGreaterEqual(events[1]["start"] - events[0]["start"], 0.45)
+        self.assertLess(events[1]["start"], events[0]["end"])
 
 
 if __name__ == "__main__":

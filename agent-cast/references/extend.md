@@ -84,6 +84,7 @@ python3 -m unittest discover -s tests -p 'test_agent_cast.py'
 - `AGENT_CAST_TIMEOUT`：单轮最长等待分钟数（默认 60）
 - `AGENT_CAST_RETRY_COOLDOWN`：失败后冷却秒数（默认 300）
 - `AGENT_CAST_HEARTBEAT`：等待期间心跳提示间隔秒数（默认 60）
+- `AGENT_CAST_AGY_START_GAP`：并发启动 `agy` 时的启动期互斥窗口秒数（默认 4，上限 60，0 可关闭）
 
 ## 关于接入持续集成审查
 
