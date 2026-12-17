@@ -55,13 +55,19 @@ def expand(p):
 
 
 def path_key(p):
-    """Normalize a path for whitelist and containment comparisons (Windows-safe)."""
+    """Normalized key for root containment and missing-path fallback comparisons."""
     return os.path.normcase(os.path.normpath(p))
 
 
 def in_allow(path, allowed):
     if path in allowed:
         return True
+    # Windows case-folding is safe only when nothing exists at `path`: a
+    # case-only mismatch on an NTFS directory with case sensitivity enabled can
+    # otherwise name a distinct, unlisted file. Existing paths must match the
+    # realpath recorded in the allowlist exactly.
+    if os.name != "nt" or os.path.lexists(path):
+        return False
     key = path_key(path)
     return any(path_key(item) == key for item in allowed)
 
@@ -89,25 +95,25 @@ def load(src):
     for it in data.get("green", []):
         clear = bool(it.get("clear_contents"))
         for p in (it.get("trash_paths") or []):
-            rp = path_key(expand(p))
+            rp = expand(p)
             rm_allow.add(rp); trash_allow.add(rp); open_allow.add(rp)
             if clear:
                 CLEAR_CONTENTS.add(rp)
     for it in data.get("yellow", []):
         clear = bool(it.get("clear_contents"))
         for p in (it.get("trash_paths") or []):
-            rp = path_key(expand(p))
+            rp = expand(p)
             trash_allow.add(rp); open_allow.add(rp)
             if clear:
                 CLEAR_CONTENTS.add(rp)
         if it.get("path"):
-            rp = path_key(expand(it["path"]))
+            rp = expand(it["path"])
             if os.path.exists(rp):
                 open_allow.add(rp)
     # 红灯只允许"打开"（应用本体在 /Applications，删除让用户在访达里自己卸）
     for it in data.get("red", []):
         for p in (it.get("app_paths") or []):
-            rp = path_key(expand(p))
+            rp = expand(p)
             if os.path.exists(rp):
                 open_allow.add(rp)
     return data, tpl, rm_allow, trash_allow, open_allow
@@ -423,12 +429,12 @@ class Handler(BaseHTTPRequestHandler):
                 elif not os.path.exists(rp):
                     pass  # already gone, treat as success
                 elif mode == "trash":
-                    if path_key(rp) in CLEAR_CONTENTS and os.path.isdir(rp):
+                    if rp in CLEAR_CONTENTS and os.path.isdir(rp):
                         clear_contents(rp, move_to_trash)
                     else:
                         move_to_trash(rp)
                 else:
-                    if path_key(rp) in CLEAR_CONTENTS and os.path.isdir(rp):
+                    if rp in CLEAR_CONTENTS and os.path.isdir(rp):
                         clear_contents(rp, hard_delete)
                     else:
                         hard_delete(rp)

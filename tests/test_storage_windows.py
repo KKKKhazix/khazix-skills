@@ -124,6 +124,20 @@ class WindowsTrashFallbackTests(unittest.TestCase):
 
 @unittest.skipUnless(WINDOWS, 'Windows case-insensitive path semantics')
 class WindowsPathNormalizationTests(unittest.TestCase):
+    def test_existing_case_variant_is_not_authorized_by_inexact_entry(self):
+        # On NTFS directories with case sensitivity enabled, foo and FOO can be
+        # distinct existing files. Case folding must never authorize one via the other.
+        allowed = r'C:\cache\foo'
+        candidate = r'C:\cache\FOO'
+        with patch.object(server.os.path, 'lexists', return_value=True):
+            self.assertFalse(server.in_allow(candidate, {allowed}))
+
+    def test_missing_path_fallback_still_needs_same_casefolded_name(self):
+        allowed = r'C:\cache\foo'
+        with patch.object(server.os.path, 'lexists', return_value=False):
+            self.assertTrue(server.in_allow(r'C:\cache\FOO', {allowed}))
+            self.assertFalse(server.in_allow(r'C:\cache\bar', {allowed}))
+
     def test_missing_target_with_different_case_stays_allowed(self):
         with tempfile.TemporaryDirectory() as tmp:
             home = Path(tmp).resolve()
