@@ -127,6 +127,7 @@ class CallResult(TypedDict, total=False):
     session: str
     problems: list[str]
     info: dict[str, list[Any]]
+    used: dict[str, str]  # the model and effort the tool itself says it ran on; what it does not say is left out
 
 
 VERSION = "0.1.0"
@@ -651,6 +652,21 @@ def how(config: Config, scene: SceneSpec, name: str, once: Optional[dict[str, st
     return once.get("model") or own.get("model") or member.get("model") or "", effort or scene["effort"], bool(effort)
 
 
+def named(value: Any) -> str:
+    """A model or effort as a tool reports it, or "" when that names none: "auto" only says the tool picks one itself."""
+    text = " ".join(value.split()) if isinstance(value, str) else ""
+    return "" if re.match(r"(auto|default)\b", text, re.I) else text
+
+
+def ran_on(used: dict[str, str], model: str, effort: str, firm: bool) -> str:
+    """What this run really ran on. A value that was only asked for is never passed off as the real one."""
+    hoped = f"要求的是 {effort}" if firm else f"场景建议 {effort}，不一定用上"
+    return " · ".join((
+        f"模型 {used.get('model') or (f'未确认（要求的是 {model}）' if model else '未确认（用它自己的默认）')}",
+        f"思考强度 {used.get('effort') or (f'未确认（{hoped}）' if effort else '未确认（用它自己的默认）')}",
+    ))
+
+
 # ---------- what the folder looked like ----------
 
 def snapshot(folder: str) -> tuple[str, dict[str, tuple[str, Optional[tuple[int, int]]]]]:
@@ -984,7 +1000,15 @@ def call_codex(
         got = re.search(rf"^{label}: (\S+)", header, re.M)
         if want and (not got or got.group(1) != want):
             problems.append(f"没跑在预期的 {label} 上：要 {want}，实际 {got.group(1) if got else '读不到'}")
-    return {"answer": answer, "session": resume or (found.group(1) if found else ""), "problems": problems}
+    # Only the block between the two rules is Codex's own; the task is echoed right after it.
+    block = re.search(r"^-{8}\n(.*?)^-{8}$", header, re.M | re.S)
+    said = dict(re.findall(r"^(model|reasoning effort): (\S+)", block.group(1), re.M)) if block else {}
+    used = {"model": named(said.get("model")), "effort": named(said.get("reasoning effort"))}
+    if used["effort"] == "none":
+        used["effort"] = ""  # also what it prints when no effort is set
+    if re.search(r"^model rerouted: ", _strip_ansi(_log_slice(log, start)), re.M):
+        used["model"] = ""  # it may have moved to another model, or the line is only quoted from the task or a file
+    return {"answer": answer, "session": resume or (found.group(1) if found else ""), "problems": problems, "used": used}
 
 
 def call_claude(
@@ -1029,7 +1053,16 @@ def call_claude(
     if data.get("is_error"):
         text = str(data.get("result") or data)[:400]
         raise Fail(("它还没登录，请用户自己在终端里登录一次：" if AUTH_ERROR_RE.search(text) else "Claude Code 报错：") + text)
-    return {"answer": str(data.get("result", "")), "session": str(data.get("session_id", resume or "")), "problems": []}
+    # Every model that took part, helpers included; it does not say the effort. A resumed session counts its earlier
+    # rounds in, so several models there do not tell which of them ran this time.
+    usage = data.get("modelUsage")
+    ran = [name for name in map(named, usage) if name] if isinstance(usage, dict) else []
+    return {
+        "answer": str(data.get("result", "")),
+        "session": str(data.get("session_id", resume or "")),
+        "problems": [],
+        "used": {"model": "、".join(ran)} if ran and (len(usage) == 1 or not resume) else {},
+    }
 
 
 def call_agy(
@@ -1202,7 +1235,7 @@ def call_acp(
         inbox.put(None)
 
     threading.Thread(target=pump, daemon=True).start()
-    state: dict[str, Any] = {"id": 0, "parts": [""], "mute": False}
+    state: dict[str, Any] = {"id": 0, "parts": [""], "mute": False, "opts": []}
 
     def exited_error() -> Fail:
         tail = _log_tail(log, start)
@@ -1218,10 +1251,20 @@ def call_acp(
         except OSError:
             raise exited_error()
 
+    def take_options(reply: Any) -> bool:
+        """Keeps the full configuration a reply carries, an empty one included. False: it carries none."""
+        given = reply.get("configOptions") if isinstance(reply, dict) else None
+        if not isinstance(given, list):
+            return False
+        state["opts"] = [o for o in given if isinstance(o, dict)]
+        return True
+
     def incoming(message: dict[str, Any]) -> None:
         method, params = message.get("method"), message.get("params") or {}
-        if method == "session/update" and not state["mute"]:
-            update = params.get("update") or {}
+        update = (params.get("update") or {}) if method == "session/update" else {}
+        if update.get("sessionUpdate") == "config_option_update":
+            take_options(update)
+        elif method == "session/update" and not state["mute"]:
             if update.get("sessionUpdate") == "agent_message_chunk" and (update.get("content") or {}).get("type") == "text":
                 state["parts"][-1] += update["content"].get("text", "")
             elif update.get("sessionUpdate") == "tool_call":
@@ -1272,9 +1315,11 @@ def call_acp(
 
     def choices(option: dict[str, Any]) -> list[dict[str, Any]]:
         flat: list[dict[str, Any]] = []
-        for item in option.get("options") or []:
-            flat += item.get("options") or [item]
-        return flat
+        given = option.get("options")
+        for item in given if isinstance(given, list) else []:
+            inner = item.get("options") if isinstance(item, dict) else None
+            flat += inner if isinstance(inner, list) and inner else [item]
+        return [item for item in flat if isinstance(item, dict)]
 
     try:
         hello = request(
@@ -1300,7 +1345,7 @@ def call_acp(
         else:
             opened = request("session/new", where)
             session = opened.get("sessionId") or ""
-        opts = opened.get("configOptions") or []
+        take_options(opened)
         keys = {"mode": ("mode",), "model": ("model",), "effort": ("thought_level", "effort", "reasoning_effort")}
         older = {
             "mode": ("session/set_mode", "modeId", [m.get("id") for m in (opened.get("modes") or {}).get("availableModes") or []]),
@@ -1309,13 +1354,15 @@ def call_acp(
         }
 
         def offered(what: str) -> tuple[Optional[dict[str, Any]], list[dict[str, Any]]]:
-            option = next((o for o in opts if o.get("category") in keys[what] or o.get("id") in keys[what]), None)
+            option = next((o for o in state["opts"] if o.get("category") in keys[what] or o.get("id") in keys[what]), None)
             return option, choices(option) if option else [{"value": v} for v in older[what][2]]
 
         info: dict[str, list[Any]] = {what: [c.get("value") for c in offered(what)[1]] for what in keys}
         log.write(f"[可选] {json.dumps(info, ensure_ascii=False)}\n")
+        older_model = (opened.get("models") or {}).get("currentModelId")
 
         def pick(what: str, label: str, value: str) -> None:
+            nonlocal older_model
             option, have = offered(what)
             low = value.lower()
             hit = (
@@ -1328,10 +1375,16 @@ def call_acp(
                     f"{label}“{value}”对不上，可选值：{'、'.join(str(c.get('value')) for c in have) or '（它没给出清单）'}",
                     1,
                 )
+            before = state["opts"]
             if option:
-                request("session/set_config_option", {"sessionId": session, "configId": option["id"], "value": hit[0]["value"]})
+                done = request("session/set_config_option", {"sessionId": session, "configId": option["id"], "value": hit[0]["value"]})
             else:
-                request(older[what][0], {"sessionId": session, older[what][1]: hit[0]["value"]})
+                done = request(older[what][0], {"sessionId": session, older[what][1]: hit[0]["value"]})
+            if not take_options(done) and state["opts"] is before:
+                # It did not say what it now uses, and what it said earlier no longer holds.
+                state["opts"] = [{k: v for k, v in o.items() if k != "currentValue"} for o in before]
+            if what == "model":
+                older_model = None
 
         if prompt is None:
             return {"answer": "", "session": session, "problems": [], "info": info}
@@ -1341,9 +1394,10 @@ def call_acp(
             else:
                 pick("model", "模型", model)
         if effort:
-            if resume and not info["effort"]:
+            levels = [c.get("value") for c in offered("effort")[1]]  # asked again: they can change with the model
+            if resume and not levels:
                 log.write(f"[深度] 续聊未返回可选列表，沿用原会话深度（预设为 {effort}）\n")
-            elif member.get("firm") or effort in info["effort"]:
+            elif member.get("firm") or effort in levels:
                 pick("effort", "推理深度", effort)
             else:
                 log.write(f"[深度] 该工具没有 {effort} 这一档，按它的默认配置运行\n")
@@ -1351,6 +1405,15 @@ def call_acp(
         finished = request("session/prompt", {"sessionId": session, "prompt": [{"type": "text", "text": prompt}]})
         if finished.get("stopReason") not in (None, "end_turn"):
             problems.append(f"它没有正常答完（{finished.get('stopReason')}）")
+        now = {what: (offered(what)[0] or {}).get("currentValue") for what in ("model", "effort")}
+        used = {"model": named(now["model"] or older_model), "effort": named(now["effort"])}
+        # Gemini CLI also says which models answered this very prompt.
+        meta = finished.get("_meta")
+        quota = meta.get("quota") if isinstance(meta, dict) else None
+        usage = quota.get("model_usage") if isinstance(quota, dict) else None
+        if isinstance(usage, list):
+            ran = [named(u.get("model")) for u in usage if isinstance(u, dict)]
+            used["model"] = "、".join(name for name in ran if name) or used["model"]
         said = [part.strip() for part in state["parts"]]
         answer = said[-1] or next((part for part in reversed(said) if part), "")
         return {
@@ -1358,6 +1421,7 @@ def call_acp(
             "session": session,
             "problems": problems,
             "info": info,
+            "used": used,
         }
     finally:
         try:
@@ -1943,7 +2007,7 @@ def run(args: list[str]) -> None:
         if "diff" in extra or (scene["diff"] and not resume):
             diff_block, temp_diff_path = collect_diff(folder, task, extra.get("diff"))
         prompt = compose_prompt(scene, folder, task, resume=bool(resume), diff_block=diff_block)
-        model, effort, _ = how(config, scene, name, once)
+        model, effort, firm = how(config, scene, name, once)
         with tempfile.NamedTemporaryFile("w+", prefix=f"cast-{scene['id']}.", suffix=".log", delete=False, encoding="utf-8") as log:
             say(f"已交给 {name}（{scene['name']}，{'能改这个目录' if scene['write'] else '只看不改'}，模型 {model or '它的默认'}，深度 {effort or '默认'}），进度日志：{log.name}")
             started = time.time()
@@ -1989,7 +2053,8 @@ def run(args: list[str]) -> None:
 
     print(got["answer"].rstrip())
     who = config["members"][name].get("short") or name
-    print(f"\n[接下来] {(scene['after'] or AFTER).rstrip('。')}。向用户汇报时，说清哪些出自 {who}、哪些你核实过。")
+    print(f"\n[接下来] {(scene['after'] or AFTER).rstrip('。')}。向用户汇报时，说清哪些出自 {who}、哪些你核实过，并附上下面这行调用信息。")
+    print(f"[调用：{who}（{scene['name']}）· {ran_on(got.get('used') or {}, model, effort, firm)}]")
     if got["session"]:
         print(f"[会话 ID：{name}:{got['session']}]")
         if scene["max_rounds"] is not None and next_round >= scene["max_rounds"]:
