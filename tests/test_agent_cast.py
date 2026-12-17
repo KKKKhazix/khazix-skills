@@ -571,6 +571,107 @@ class CliIntegrationTests(unittest.TestCase):
         self.assertEqual(failed.returncode, 2)
         self.assertIn("Unknown model", failed.stderr)
 
+    def reported(self, *args: str, **env: str) -> str:
+        res = self.run_cast("run", args[0], str(self.repo), "model: from-task", "--to", *args[1:], extra_env=env)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        return next(line for line in res.stdout.splitlines() if line.startswith("[调用："))
+
+    def test_codex_reports_the_model_and_effort_it_ran_on(self) -> None:
+        codex = write_exec(self.root / "fake_codex.py", (
+            "import os, sys\nargs = sys.argv[1:]\ntask = sys.stdin.read()\n"
+            "rule = '-' * 8\n"
+            "print(rule, os.environ['HEAD'], 'session id: s-1', rule, 'user', task, os.environ.get('TAIL', ''), sep='\\n', file=sys.stderr)\n"
+            "open(args[args.index('-o') + 1], 'w', encoding='utf-8').write('ok')\n"
+        ))
+        self.write_config({"members": {"gpt": {"kind": "codex", "cmd": [sys.executable, codex], "short": "GPT"}}, "tested": {}, "scenes": {}})
+        full = "model: gpt-a\nsandbox: workspace-write\nreasoning effort: high"
+        self.assertEqual(self.reported("review", "gpt", HEAD=full), "[调用：GPT（审改动）· 模型 gpt-a · 思考强度 high]")
+        # moved to another model, or only a quoted line: it cannot be told, so neither is claimed
+        self.assertIn("模型 未确认", self.reported("review", "gpt", HEAD=full, TAIL="model rerouted: gpt-a -> gpt-b"))
+        self.assertIn("模型 未确认", self.reported("ask", "gpt", HEAD="model: auto\nsandbox: workspace-write\nreasoning effort: default"))
+        # the echoed task has a "model:" line of its own, and "none" is also what an unset effort prints as
+        line = self.reported("ask", "gpt", HEAD="sandbox: workspace-write\nreasoning effort: none")
+        self.assertIn("模型 未确认（用它自己的默认） · 思考强度 未确认（用它自己的默认）", line)
+        line = self.reported("ask", "gpt", "--effort", "none", HEAD="model: gpt-a\nsandbox: workspace-write\nreasoning effort: none")
+        self.assertIn("思考强度 未确认（要求的是 none）", line)
+
+    def test_claude_reports_models_of_this_round_only(self) -> None:
+        claude = write_exec(self.root / "usage_claude.py", (
+            "import json, os, sys\nsys.stdin.read()\n"
+            "print(json.dumps({'result': 'ok', 'session_id': 's', 'modelUsage': json.loads(os.environ['USAGE'])}))\n"
+        ))
+        self.write_config({"members": {"cl": {"kind": "claude", "cmd": [sys.executable, claude]}}, "tested": {}, "scenes": {}})
+        two = '{"claude-a": {}, "claude-b": {}}'
+        self.assertIn("模型 claude-a、claude-b · 思考强度 未确认（场景建议 high，不一定用上）", self.reported("review", "cl", USAGE=two))
+        # a resumed session counts its earlier rounds in
+        self.assertIn("模型 未确认", self.reported("ask", "cl", "--resume", "cl:s", USAGE=two))
+        self.assertIn("模型 claude-a ·", self.reported("ask", "cl", "--resume", "cl:s", USAGE='{"claude-a": {}}'))
+        self.assertIn("模型 未确认", self.reported("ask", "cl", "--resume", "cl:s", USAGE='{"claude-a": {}, "default": {}}'))
+        for odd in ("null", "[]", "{}", '["x"]', '{" ": {}}', "3"):
+            with self.subTest(usage=odd):
+                line = self.reported("ask", "cl", "--model", "wanted", "--effort", "low", USAGE=odd)
+                self.assertIn("模型 未确认（要求的是 wanted） · 思考强度 未确认（要求的是 low）", line)
+
+    def test_acp_reports_what_the_agent_says_not_what_was_asked(self) -> None:
+        acp = write_exec(self.root / "config_acp.py", r"""
+import json, os, sys
+case = json.loads(os.environ["CASE"])
+def send(obj):
+    print(json.dumps({"jsonrpc": "2.0", **obj}), flush=True)
+def options(now):
+    return [
+        {"id": "model", "category": "model", "currentValue": now[0], "options": [{"value": "m-a"}, {"value": "m-b"}]},
+        {"id": "effort", "category": "thought_level", "currentValue": now[1], "options": [{"value": v} for v in case.get("levels", ["low", "high"])]},
+    ]
+for raw in sys.stdin:
+    msg = json.loads(raw)
+    method, result = msg["method"], {}
+    if method == "session/new":
+        result = {"sessionId": "s", "configOptions": options(case["start"])}
+        if "older" in case:
+            result["configOptions"] = result["configOptions"][1:]
+            result["models"] = {"currentModelId": "m-a", "availableModels": [{"modelId": "m-a"}, {"modelId": "m-b"}]}
+    elif method == "session/set_config_option":
+        if "reply" in case:
+            result = case["reply"]
+        elif "set" in case:
+            case["levels"] = case.get("levels_after", ["low", "high"])
+            result = {"configOptions": options(case["set"])}
+    elif method == "session/prompt":
+        if "update" in case:
+            send({"method": "session/update", "params": {"update": {"sessionUpdate": "config_option_update", "configOptions": options(case["update"]) if len(case["update"]) == 2 else case["update"]}}})
+        send({"method": "session/update", "params": {"update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "ok"}}}})
+        result = {"stopReason": "end_turn", "_meta": case.get("meta")}
+    send({"id": msg["id"], "result": result})
+""")
+        self.write_config({"members": {"a": {"kind": "acp", "cmd": [sys.executable, acp]}}, "tested": {}, "scenes": {}})
+        ask, pick = ("ask", "a"), ("ask", "a", "--model", "m-b", "--effort", "high")
+        unsure = "未确认（用它自己的默认）"
+        for args, case, expected in (
+            (ask, {"start": ["m-a", "low"]}, "模型 m-a · 思考强度 low]"),
+            (pick, {"start": ["m-a", "low"], "set": ["m-b", "high"]}, "模型 m-b · 思考强度 high]"),
+            # it answered with something else than asked, said nothing back, or changed its mind while answering
+            (pick, {"start": ["m-a", "low"], "set": ["m-a", "low"]}, "模型 m-a · 思考强度 low]"),
+            (pick, {"start": ["m-a", "low"]}, "模型 未确认（要求的是 m-b） · 思考强度 未确认（要求的是 high）]"),
+            (ask, {"start": ["m-a", "low"], "update": ["m-b", "high"]}, "模型 m-b · 思考强度 high]"),
+            # the new model no longer offers the depth a scene suggests: the run goes on with its default
+            (("review", "a", "--model", "m-b"), {"start": ["m-a", "low"], "set": ["m-b", "low"], "levels_after": ["low"]}, "模型 m-b · 思考强度 low]"),
+            # an empty configuration is an answer too: the old depths are gone, so "high" is not sent
+            (("review", "a", "--model", "m-b"), {"start": ["m-a", "low"], "reply": {"configOptions": []}}, "模型 未确认（要求的是 m-b） · 思考强度 未确认（场景建议 high，不一定用上）]"),
+            # whatever shape the reply has, the answer still gets through
+            (pick, {"start": ["m-a", "low"], "reply": ["odd"]}, "模型 未确认（要求的是 m-b） · 思考强度 未确认（要求的是 high）]"),
+            (ask, {"start": ["m-a", "low"], "update": [{"id": "model", "currentValue": "m-b", "options": ["m-a", "m-b"]}]}, f"模型 m-b · 思考强度 {unsure}]"),
+            # the older way to name and switch models
+            (ask, {"start": ["", "low"], "older": True}, "模型 m-a · 思考强度 low]"),
+            (("ask", "a", "--model", "m-b"), {"start": ["", "low"], "older": True}, f"模型 未确认（要求的是 m-b） · 思考强度 {unsure}]"),
+            (ask, {"start": ["m-a", "low"], "update": [None]}, f"模型 {unsure} · 思考强度 {unsure}]"),
+            (ask, {"start": ["auto", "default"]}, f"模型 {unsure} · 思考强度 {unsure}]"),
+            (ask, {"start": ["auto", "low"], "meta": {"quota": {"model_usage": [{"model": "m-c"}]}}}, "模型 m-c · 思考强度 low]"),
+            (ask, {"start": [["m-a"], 3], "meta": {"quota": {"model_usage": [None, {"model": 1}]}}}, f"模型 {unsure} · 思考强度 {unsure}]"),
+        ):
+            with self.subTest(args=args, case=case):
+                self.assertIn(expected, self.reported(*args, CASE=json.dumps(case)))
+
     def test_reset_removes_config_and_state(self) -> None:
         self.write_config({"members": {}, "tested": {}, "scenes": {}})
         st_file = self.cfg.parent / "state.json"
