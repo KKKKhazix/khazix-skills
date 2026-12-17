@@ -54,6 +54,32 @@ def expand(p):
     return os.path.realpath(os.path.expanduser(p))
 
 
+def path_key(p):
+    """Normalized key for root containment and missing-path fallback comparisons."""
+    return os.path.normcase(os.path.normpath(p))
+
+
+def in_allow(path, allowed):
+    if path in allowed:
+        return True
+    # Windows case-folding is safe only when nothing exists at `path`: a
+    # case-only mismatch on an NTFS directory with case sensitivity enabled can
+    # otherwise name a distinct, unlisted file. Existing paths must match the
+    # realpath recorded in the allowlist exactly.
+    if os.name != "nt" or os.path.lexists(path):
+        return False
+    key = path_key(path)
+    return any(path_key(item) == key for item in allowed)
+
+
+def within_root(path, root):
+    key, base = path_key(path), path_key(root)
+    if key == base:
+        return True
+    prefix = base if base.endswith(os.sep) else base + os.sep
+    return key.startswith(prefix)
+
+
 def load(src):
     with open(src, encoding="utf-8-sig") as f:
         data = json.load(f)
@@ -130,9 +156,13 @@ def _trash_macos(path):
         shutil.move(path, dest)
 
 
-def _trash_windows(path):
+def _trash_windows(path, _branch=True):
     # Send to Recycle Bin via SHFileOperationW with FOF_ALLOWUNDO (stdlib ctypes).
-    # CI cannot click the desktop Recycle Bin; verify that part on a real Windows machine.
+    # Verified on real Windows: unlocked paths -> rc 0. A directory containing
+    # files locked by a running process (e.g. the app's active log) fails with
+    # rc 120 (DE_ACCESSDENIEDSRC) for the WHOLE batch, so on that case retry
+    # child-by-child and skip the locked ones — cleaning what is cleanable
+    # instead of erroring out.
     import ctypes
     from ctypes import wintypes
 
@@ -152,15 +182,38 @@ def _trash_windows(path):
     FOF_ALLOWUNDO = 0x0040
     FOF_NOCONFIRMATION = 0x0010
     FOF_SILENT = 0x0004
+    FOF_NOERRORUI = 0x0400
     op = SHFILEOPSTRUCTW()
     op.wFunc = FO_DELETE
     op.pFrom = os.path.abspath(path) + "\x00\x00"  # double-null terminated list
-    op.fFlags = FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_SILENT
+    op.fFlags = FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_SILENT | FOF_NOERRORUI
     rc = ctypes.windll.shell32.SHFileOperationW(ctypes.byref(op))
+    if rc == 0 and not op.fAnyOperationsAborted:
+        return
+    if rc == 2 and not os.path.exists(path):
+        return
+    if _branch and os.path.isdir(path):
+        cleaned = skipped = 0
+        for name in os.listdir(path):
+            child = os.path.join(path, name)
+            if not os.path.exists(child):
+                continue
+            try:
+                _trash_windows(child, _branch=True)
+                cleaned += 1
+            except OSError:
+                skipped += 1
+        if cleaned > 0:
+            print("[trash] %s: cleaned %d item(s), skipped %d locked (in use)"
+                  % (path, cleaned, skipped), flush=True)
+            return
+        if rc != 0:
+            raise OSError(
+                "SHFileOperation failed (code %d): all items in %s are locked "
+                "by running processes — close the app and retry" % (rc, path))
     if op.fAnyOperationsAborted:
         raise OSError("回收站操作已取消，未完成")
-    if rc != 0 and not (rc == 2 and not os.path.exists(path)):
-        raise OSError("SHFileOperation failed (code %d)" % rc)
+    raise OSError("SHFileOperation failed (code %d)" % rc)
 
 
 def _trash_linux(path):
@@ -189,7 +242,7 @@ def is_link(path):
 def validate_path(path, mode, allow):
     raw = os.path.abspath(os.path.expanduser(path))
     rp = expand(path)
-    if rp not in allow:
+    if not in_allow(rp, allow):
         raise ValueError("路径不在白名单：" + path)
     roots = [HOME]
     if mode == "open":
@@ -197,11 +250,11 @@ def validate_path(path, mode, allow):
             roots.append("/Applications")
         elif sys.platform.startswith("win"):
             roots.extend(os.path.realpath(os.environ[k]) for k in ("ProgramFiles", "ProgramFiles(x86)") if k in os.environ)
-    if not any(rp == base or rp.startswith(base + os.sep) for base in roots):
+    if not any(within_root(rp, base) for base in roots):
         raise ValueError("路径越界：" + path)
     if mode != "open":
-        protected = {HOME, os.path.join(HOME, "Library"), os.path.join(HOME, "AppData")}
-        if rp in protected or (os.path.lexists(raw) and is_link(raw)):
+        protected = {path_key(HOME), path_key(os.path.join(HOME, "Library")), path_key(os.path.join(HOME, "AppData"))}
+        if path_key(rp) in protected or (os.path.lexists(raw) and is_link(raw)):
             raise ValueError("不能清理主目录、数据根目录或链接：" + path)
         # A git checkout/worktree is not disposable cache, including its children.
         if any((parent / ".git").exists() or parent.name == ".git" for parent in (Path(rp), *Path(rp).parents)):
@@ -218,10 +271,11 @@ def validate_path(path, mode, allow):
 
 def hard_delete(path):
     def readonly_retry(func, target, exc_info):
-        if not isinstance(exc_info[1], PermissionError):
-            raise exc_info[1]
+        error = exc_info[1] if isinstance(exc_info, tuple) else exc_info
+        if not isinstance(error, PermissionError):
+            raise error
         if is_link(target):
-            raise exc_info[1]
+            raise error
         os.chmod(target, os.stat(target).st_mode | stat.S_IWUSR)
         func(target)
     if os.path.isdir(path) and not is_link(path):
@@ -231,12 +285,49 @@ def hard_delete(path):
         for base, dirs, files in os.walk(path, followlinks=False, onerror=fail):
             os.chmod(base, os.stat(base).st_mode | stat.S_IRWXU)
             dirs[:] = [d for d in dirs if not is_link(os.path.join(base, d))]
-        shutil.rmtree(path, onerror=readonly_retry)
+        initial_children = os.listdir(path)
+        try:
+            try:
+                shutil.rmtree(path, onexc=readonly_retry)  # Python >= 3.12
+            except TypeError:
+                shutil.rmtree(path, onerror=readonly_retry)
+            return True
+        except (PermissionError, OSError) as first_error:
+            # Windows: read-only files or sharing locks can abort rmtree. Same
+            # degrade philosophy as the trash path — clean what is cleanable
+            # child-by-child, skip the locked ones, and fail only if nothing worked.
+            if not os.path.lexists(path):
+                return True
+            try:
+                remaining_names = os.listdir(path)
+            except OSError:
+                raise first_error
+            cleaned = len(initial_children) - len(remaining_names)
+            skipped = 0
+            for name in remaining_names:
+                child = os.path.join(path, name)
+                if not os.path.lexists(child):
+                    cleaned += 1
+                    continue
+                try:
+                    if hard_delete(child):
+                        cleaned += 1
+                    else:
+                        skipped += 1
+                except (PermissionError, OSError):
+                    skipped += 1
+            if cleaned == 0:
+                raise first_error
+            print("[rm] %s: cleaned %d item(s), skipped %d locked (in use)"
+                  % (path, cleaned, skipped), flush=True)
+            return True
     else:
         try:
             os.remove(path)
+            return True
         except PermissionError:
             readonly_retry(os.remove, path, sys.exc_info())
+            return True
 
 
 def open_in_file_manager(path):
