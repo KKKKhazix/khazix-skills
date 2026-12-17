@@ -156,35 +156,39 @@ def init_git_repo(folder: Path) -> None:
 
 
 class SchemaAndUnitTests(unittest.TestCase):
-    def test_muse_handoff_uses_only_selected_text(self) -> None:
+    def test_desktop_handoff_uses_only_selected_text(self) -> None:
         config = {"members": {}, "tested": {}, "scenes": {}}
         markers = set()
-        for scene in ("ask", "plan", "check", "review"):
-            with self.subTest(scene=scene), patch.object(cast, "load", return_value=config), \
-                    patch.object(cast, "muse_installed", return_value=True), \
-                    patch.object(sys, "stdin", io.StringIO("first line\nsecond line")), \
-                    patch.object(cast, "collect_diff") as collect, \
-                    patch.object(cast, "call") as launch, \
-                    contextlib.redirect_stdout(io.StringIO()) as output:
-                cast.run([scene, str(ROOT), "-", "--to", "muse"])
-                handoff = json.loads(output.getvalue())
-                self.assertEqual(handoff["status"], "pending_desktop")
-                self.assertIn("first line\nsecond line", handoff["prompt"])
-                self.assertNotIn(str(ROOT), handoff["prompt"])
-                self.assertIn(handoff["marker"], handoff["prompt"])
-                markers.add(handoff["marker"])
-                collect.assert_not_called()
-                launch.assert_not_called()
-        self.assertEqual(len(markers), 4)
+        for member, app in (("muse", "Muse.app"), ("gemini-app", "Gemini.app")):
+            for scene in ("ask", "plan", "check", "review"):
+                with self.subTest(member=member, scene=scene), \
+                        patch.object(cast, "load", return_value=config), \
+                        patch.object(cast, "desktop_installed", return_value=True), \
+                        patch.object(sys, "stdin", io.StringIO("first line\nsecond line")), \
+                        patch.object(cast, "collect_diff") as collect, \
+                        patch.object(cast, "call") as launch, \
+                        contextlib.redirect_stdout(io.StringIO()) as output:
+                    cast.run([scene, str(ROOT), "-", "--to", member])
+                    handoff = json.loads(output.getvalue())
+                    self.assertEqual(handoff["status"], "pending_desktop")
+                    self.assertEqual(handoff["app"], f"/Applications/{app}")
+                    self.assertIn(f"references/{member}.md", handoff["instructions"])
+                    self.assertIn("first line\nsecond line", handoff["prompt"])
+                    self.assertNotIn(str(ROOT), handoff["prompt"])
+                    self.assertIn(handoff["marker"], handoff["prompt"])
+                    markers.add(handoff["marker"])
+                    collect.assert_not_called()
+                    launch.assert_not_called()
+        self.assertEqual(len(markers), 8)
         self.assertEqual(config["tested"], {})
 
-    def test_muse_rejects_write_and_missing_app(self) -> None:
-        with patch.object(cast, "muse_installed", return_value=True):
+    def test_desktop_rejects_write_and_missing_app(self) -> None:
+        with patch.object(cast, "desktop_installed", return_value=True):
             with self.assertRaises(cast.Fail):
-                cast.prepare_muse(cast.scene_of("work"), "edit")
-        with patch.object(cast, "muse_installed", return_value=False):
+                cast.prepare_desktop("gemini-app", cast.scene_of("work"), "edit")
+        with patch.object(cast, "desktop_installed", return_value=False):
             with self.assertRaises(cast.Fail):
-                cast.prepare_muse(cast.scene_of("ask"), "hello")
+                cast.prepare_desktop("gemini-app", cast.scene_of("ask"), "hello")
 
     def test_load_real_agents_registry(self) -> None:
         specs = cast.load_agents_registry()
@@ -890,7 +894,7 @@ class CliIntegrationTests(unittest.TestCase):
         res = self.run_cast("show", "--me", "claude")
         self.assertEqual(res.returncode, 0, res.stderr)
         user_section = res.stdout.split("【给你自己看的】", 1)[0]
-        self.assertIn("GPT、Gemini、Gemini CLI，另外还有 Kimi Code、通义千问、DeepSeek 等 4 个（共 7 个）", user_section)
+        self.assertIn("GPT、Antigravity、Gemini CLI，另外还有 Kimi Code、通义千问、DeepSeek 等 4 个（共 7 个）", user_section)
         self.assertIn("默认设置", user_section)
         self.assertIn("自定义新场景", user_section)
         self.assertIn("二次开发", user_section)

@@ -4,7 +4,7 @@
 
 你只管像平时一样开口。找谁、怎么交代、回来怎么核对，主助手自己会处理好。
 
-命令行成员需要先安装并登录对应的命令行工具。在 Mac 上也可以通过 Codex 使用 Muse 桌面版。
+命令行成员需要先安装并登录对应的命令行工具。在 Mac 上也可以通过 Codex 使用 Muse 或 Gemini 桌面版。
 
 ## 用 Codex 询问 Muse
 
@@ -12,11 +12,15 @@
 
 点名 Muse 可以问问题、独立出方案、评估方案、审阅指定的代码改动。桌面模式只请求文字回复。终端运行 `cast.py run ask . - --to muse` 从标准输入准备消息，返回 `pending_desktop`。实际发送和读取依赖 Codex 操作可见的 Muse 窗口。详见 [旁聊流程](references/muse.md)。
 
+## 用 Codex 询问 Gemini
+
+在 Mac 上登录 `/Applications/Gemini.app`，并使用有电脑操作能力的 Codex。直接说「让 Gemini 看看这个方案」。Codex 会在 Gemini App 中发起新对话，核对收到的回复并带回来。终端用 `cast.py run ask . - --to gemini-app` 准备桌面消息。要使用命令行成员，可以明确点名 Antigravity 或 Gemini CLI。详见 [Gemini App 的收发流程](references/gemini-app.md)。
+
 ## 平时怎么用
 
 直接按日常说话的方式提需求就行：
 
-- **“这个方案也让 Gemini 独立出一份”** — 它不看当前方案，各出各的思路；主助手核对完合出一份给你。
+- **“这个方案也让 Gemini 独立出一份”** — Codex 在 Mac 上的 Gemini App 新开对话，收回独立方案后再汇总。
 - **“让 GPT 看看我的方案”** — 帮忙查查漏洞和风险，说说换它会怎么做。
 - **“这块交给 Codex 来做”** — 给它一个干净的独立副本干活，不碰你当前的文件，验收没问题再合进来。
 - **“让 GPT 审一下刚才的改动”** — 自动带上未提交的改动，按轻重列出问题，主助手回代码核实后再处理。

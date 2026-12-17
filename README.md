@@ -100,7 +100,7 @@ codex plugin add khazix-skills@khazix-skills
 - “让 GPT 看看我的方案”：帮忙查查漏洞和风险，说说换它会怎么做
 - “这块交给 Codex 来做”：给它一个干净的独立副本干活，不碰当前文件，验收没问题再合进来
 - “让 GPT 审一下刚才的改动”：自动带上未提交改动和新建文件，按轻重列出问题，主助手回代码核实后再处理
-- “问问 Gemini 怎么看”：卡壳或拿不准时听听另一个模型的意见；点两个模型就会并行独立看、互不干扰
+- “问问 Gemini 怎么看”会使用 Mac 上已登录的 Gemini App。也可以明确点名 Antigravity 或 Gemini CLI。 [Gemini 桌面版用法](./agent-cast/README.md#用-codex-询问-gemini)
 - “让 Muse 看看这个方案”：在支持电脑操作的 Codex 中，使用已登录的 macOS Muse 桌面版发送任务并读回回复。 [Muse 桌面版用法](./agent-cast/README.md#用-codex-询问-muse)
 
 **开箱即用，随时扩展**

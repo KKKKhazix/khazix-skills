@@ -4,7 +4,7 @@
   cast.py setup                               扫描这台电脑上装了哪些 AI 助手
   cast.py test [成员...] [--me <成员>]         试跑：检查能不能回答、能不能改文件，并给出引导
   cast.py show [--me <成员>]                   查看可用助手、默认场景安排和引导要点
-  cast.py run <ask|plan|check|review> . - --to muse   从标准输入准备 Muse 桌面旁聊，由 Codex 接手收发
+  cast.py run <ask|plan|check|review> . - --to <muse|gemini-app>   从标准输入准备桌面消息，由 Codex 接手收发
   cast.py reset                               清空配置和运行记录，重新开始
   cast.py set <场景> [--first <成员>] [--order a,b,c] [--for <成员> [--model M] [--effort E]]
   cast.py models <成员>                        查看这个成员可选的模型和思考深度
@@ -1542,8 +1542,11 @@ def _summarize_members(names: list[str], short: dict[str, str]) -> str:
     return f"{head}，另外还有 {sample} 等 {len(rest)} 个（共 {len(names)} 个）"
 
 
-MUSE_APP = "/Applications/Muse.app"
-MUSE_SCENES = {
+DESKTOP_APPS = {
+    "muse": "Muse",
+    "gemini-app": "Gemini",
+}
+DESKTOP_SCENES = {
     "ask": "请直接回答下面的问题，拿不准的地方请说明。",
     "plan": "请独立提出方案，列出依据、成本、风险和仍需确认的事项。",
     "check": "请审阅方案，先指出具体漏洞和影响，再给修改建议。区分事实、假设和无法核实的部分。",
@@ -1551,27 +1554,32 @@ MUSE_SCENES = {
 }
 
 
-def muse_installed() -> bool:
-    return os.path.isfile(os.path.join(MUSE_APP, "Contents", "MacOS", "Muse"))
+def desktop_app_path(member: str) -> str:
+    return f"/Applications/{DESKTOP_APPS[member]}.app"
 
 
-def prepare_muse(scene: SceneSpec, task: str) -> None:
+def desktop_installed(member: str) -> bool:
+    return os.path.isfile(os.path.join(desktop_app_path(member), "Contents", "MacOS", DESKTOP_APPS[member]))
+
+
+def prepare_desktop(member: str, scene: SceneSpec, task: str) -> None:
     """Prepare a desktop handoff. Only the host can observe delivery and replies."""
-    if not muse_installed():
-        raise Fail(f"找不到 {MUSE_APP}，请检查本机 Muse 安装位置。", 4)
-    if scene["write"] or scene["id"] not in MUSE_SCENES:
-        raise Fail("Muse 桌面旁聊支持 ask、plan、check 和 review。", 1)
+    app = desktop_app_path(member)
+    if not desktop_installed(member):
+        raise Fail(f"找不到 {app}，请检查桌面版的安装位置。", 4)
+    if scene["write"] or scene["id"] not in DESKTOP_SCENES:
+        raise Fail(f"{DESKTOP_APPS[member]} 桌面聊天支持 ask、plan、check 和 review。", 1)
     marker = "AC-" + secrets.token_hex(4)
     prompt = "\n\n".join([
-        f"【{marker}】{MUSE_SCENES[scene['id']]}",
+        f"【{marker}】{DESKTOP_SCENES[scene['id']]}",
         "只根据本条材料回复文字。请勿打开文件、运行工具、联系他人、修改数据或转派任务。",
         task.strip(),
         f"请在最终回答的最后单独写一行「完成 {marker}」。",
     ])
     print(json.dumps({
-        "status": "pending_desktop", "app": MUSE_APP, "marker": marker,
+        "status": "pending_desktop", "app": app, "marker": marker,
         "prompt": prompt, "after": scene["after"] or AFTER,
-        "instructions": "请按 references/muse.md 用 Codex 操作本机 Muse 旁聊，消息待发送。",
+        "instructions": f"请按 references/{member}.md 用 Codex 操作本机桌面聊天，消息待发送。",
     }, ensure_ascii=False))
 
 
@@ -1584,6 +1592,8 @@ def show(args: list[str]) -> None:
     if me and me not in config["members"]:
         raise Fail(f"没有 {me} 这个成员，现有：{'、'.join(config['members'])}", 1)
     short = {name: m.get("short") or name for name, m in config["members"].items()}
+    if short.get("antigravity") == "Gemini" and config["members"]["antigravity"]["kind"] == "agy":
+        short["antigravity"] = "Antigravity"
     scenes = [scene_of(name) for name in scene_names()]
     orders = {scene["id"]: [n for n in order_of(config, scene) if n != me] or order_of(config, scene) for scene in scenes}
     others = [n for n in config["members"] if n != me]
@@ -1595,9 +1605,10 @@ def show(args: list[str]) -> None:
     usable_others = ready + read_only
 
     print("【讲给用户听】用平时聊天的语气自然说给用户听，别照念模板、也别念命令，重点讲清楚下面几件事：")
-    desktop = muse_installed() and "muse" not in config["members"]
+    desktop = [name for name in DESKTOP_APPS if name not in config["members"] and desktop_installed(name)]
     if desktop:
-        print("可以点名本机 Muse 桌面版，例如“让 Muse 看看这个方案”。由 Codex 操作旁聊，支持问答、出方案、看方案和审阅指定改动。")
+        desktop_names = "、".join(f"{DESKTOP_APPS[name]} App" for name in desktop)
+        print(f"可以点名本机 {desktop_names}。由 Codex 操作桌面聊天，支持问答、出方案、看方案和审阅指定改动。")
     if usable_others:
         print(f"我扫了一下这台电脑，现在可以直接叫来配合的有：{_summarize_members(usable_others, short)}。")
     elif failed:
@@ -1631,8 +1642,8 @@ def show(args: list[str]) -> None:
     print("玩得开心！")
 
     print("\n【给你自己看的】")
-    if desktop:
-        print("- 桌面成员 muse（仅点名）：run <场景> . - --to muse 准备消息，按 references/muse.md 完成收发。")
+    for name in desktop:
+        print(f"- 桌面成员 {name}（仅点名）：run <场景> . - --to {name} 准备消息，按 references/{name}.md 完成收发。")
     if me is None:
         print("- 提醒：还没自动认出你是哪个成员，调用 show/run 时请加上 --me <你自己的成员名>，免得调到自己。")
     for name, m in config["members"].items():
@@ -1894,15 +1905,16 @@ def run(args: list[str]) -> None:
         raise Fail("--model 要跟 --to <成员> 一起用：模型名是各家自己的。", 1)
     config = load()
     scene, folder = scene_of(args[0]), os.path.realpath(args[1])
-    if extra.get("to") == "muse" and "muse" not in config["members"]:
+    desktop_target = extra.get("to", "")
+    if desktop_target in DESKTOP_APPS and desktop_target not in config["members"]:
         if switched or set(extra) - {"to", "me"}:
-            raise Fail("Muse 桌面旁聊只接收指定文本，选项仅支持 --to muse 和 --me。", 1)
+            raise Fail(f"桌面聊天只接收指定文本，选项仅支持 --to {desktop_target} 和 --me。", 1)
         if args[2] != "-" or sys.stdin.isatty():
-            raise Fail("请使用 run <场景> . - --to muse，从标准输入提供要分享的文字和选定的改动。", 1)
+            raise Fail(f"请使用 run <场景> . - --to {desktop_target}，从标准输入提供要分享的文字和选定的改动。", 1)
         task = sys.stdin.read().strip()
         if not task:
-            raise Fail("请提供给 Muse 的问题或材料。", 1)
-        prepare_muse(scene, task)
+            raise Fail(f"请提供给 {DESKTOP_APPS[desktop_target]} 的问题或材料。", 1)
+        prepare_desktop(desktop_target, scene, task)
         return
     me = detect_me(config, extra.get("me"))
     raw_resume = extra.get("resume", "")

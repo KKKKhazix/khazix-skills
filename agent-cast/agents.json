@@ -1,7 +1,7 @@
 [
   {"id": "codex", "short": "GPT", "name": "Codex（OpenAI 的 GPT）", "kind": "codex", "find": ["codex"], "paths": ["/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex", "~/AppData/Roaming/npm/codex.cmd"], "tested": "2026-12 在 macOS 上实测过", "login": ["login"]},
   {"id": "claude", "short": "Claude", "name": "Claude Code（Anthropic 的 Claude）", "kind": "claude", "find": ["claude"], "paths": ["~/Library/Application Support/Claude/claude-code/*/*/claude.app/Contents/MacOS/claude", "~/.claude/local/claude", "~/.local/bin/claude.exe", "~/AppData/Roaming/npm/claude.cmd", "~/AppData/Roaming/Claude/claude-code/*/*/claude.exe"], "tested": "2026-12 在 macOS 上实测过", "login": ["auth", "login"]},
-  {"id": "antigravity", "short": "Gemini", "name": "Antigravity（Google 的 Gemini）", "kind": "agy", "find": ["agy"], "paths": ["~/AppData/Local/Programs/Antigravity/resources/app/bin/agy.cmd", "~/.local/bin/agy.exe"], "tested": "2026-12 在 macOS 上实测过"},
+  {"id": "antigravity", "short": "Antigravity", "name": "Antigravity（Google 的 Gemini）", "kind": "agy", "find": ["agy"], "paths": ["~/AppData/Local/Programs/Antigravity/resources/app/bin/agy.cmd", "~/.local/bin/agy.exe"], "tested": "2026-12 在 macOS 上实测过"},
   {"id": "gemini", "short": "Gemini CLI", "name": "Gemini CLI（Google 的 Gemini）", "kind": "acp", "find": ["gemini"], "args": ["--acp"], "tested": "2026-12 在 macOS 上实测过"},
   {"id": "grok", "short": "Grok Build", "name": "Grok Build（原 Cursor）", "kind": "acp", "find": ["grok"], "args": ["agent", "stdio"], "tested": "2026-12 在 macOS 上实测过", "login": ["login"]},
   {"id": "opencode", "short": "OpenCode", "name": "OpenCode", "kind": "acp", "find": ["opencode"], "args": ["acp"], "tested": "2026-12 在 macOS 上实测过"},
