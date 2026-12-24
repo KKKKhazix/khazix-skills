@@ -80,6 +80,8 @@ mkdir -p ~/.gemini/config/skills && ln -sfn ~/.agents/skills/agent-cast ~/.gemin
 
 目前在 macOS 上完整实测过全部 15 个工具；已做 Windows 与 Linux 跨平台适配并通过三端自动化测试（Windows 11 实机核验过扫描、启动与超时清理，各工具真机账号调用欢迎反馈；Windows 若无 `python3`，助手会自动改用 `python` 或 `py -3`）。
 
+Windows 如果只有 Store/MSIX 版 `pwsh.exe`（位于 `WindowsApps` 重解析点），Codex 沙箱的受限令牌可能无法执行它。请改用普通目录中的非 MSIX `pwsh`，并放在 `PATH` 前面。
+
 ## 机制与边界（技术说明）
 
 - **主助手负责核实和拍板**：另一个模型返回的结论都当作线索，主助手会对照真实代码核实后再采纳。
