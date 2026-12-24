@@ -10,6 +10,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -65,6 +66,77 @@ if mode == "commit":
 resume_id = args[args.index("--resume") + 1] if "--resume" in args else ""
 sid = resume_id or "sess-1"
 print(json.dumps({"result": f"ECHO_PROMPT_LEN={len(prompt)}|RESUME={resume_id}", "session_id": sid}))
+"""
+
+FAKE_CODEX_SCRIPT = r"""#!/usr/bin/env python3
+import json, os, sys, time
+args = sys.argv[1:]
+prompt = sys.stdin.read()
+mode = os.environ.get("MOCK_CODEX_MODE") or os.environ.get("MOCK_MODE", "success")
+out = args[args.index("-o") + 1]
+resume_id = args[-2] if "resume" in args else ""
+session = resume_id or "codex-stream-1"
+def emit(data):
+    print(json.dumps(data, ensure_ascii=False), flush=True)
+def finish(event_text, file_text=None):
+    emit({"type": "item.completed", "item": {"id": "message-1", "type": "agent_message", "text": event_text}})
+    emit({"type": "turn.completed", "usage": {"input_tokens": 11, "cached_input_tokens": 3, "output_tokens": 7}})
+    if file_text is not None:
+        open(out, "w", encoding="utf-8").write(file_text)
+if mode != "no_headers":
+    sandbox = "read-only" if mode == "bad_sandbox" else "workspace-write"
+    print(f"sandbox: {sandbox}", file=sys.stderr, flush=True)
+    print(f"session id: {session}", file=sys.stderr, flush=True)
+if mode in ("fail_error", "auth"):
+    print("Error: Not logged in. Run codex login.", file=sys.stderr, flush=True)
+    sys.exit(1)
+emit({"type": "thread.started", "thread_id": session})
+if mode in ("turn_failed", "stream_error"):
+    emit({"type": "turn.started"})
+    if mode == "turn_failed":
+        emit({"type": "turn.failed", "error": {"message": "approval request failed"}})
+    else:
+        emit({"type": "error", "message": "stream disconnected"})
+    time.sleep(30)
+    sys.exit(0)
+if mode == "hang":
+    time.sleep(30)
+    sys.exit(0)
+if mode == "invalid_only":
+    print("not json", flush=True)
+    sys.exit(0)
+if mode == "malformed":
+    print("not json", flush=True)
+    emit({"type": "future.event", "value": 1})
+    finish("fallback answer", "fallback answer")
+    sys.exit(0)
+if mode == "empty":
+    finish("")
+    sys.exit(0)
+if mode == "event_answer":
+    finish("event answer")
+    sys.exit(0)
+if mode == "heartbeat":
+    emit({"type": "item.started", "item": {"id": "cmd-1", "type": "command_execution", "command": "python worker.py", "status": "in_progress"}})
+    for index in range(40):
+        print(f"INFO noise {index} " + "x" * 3000, file=sys.stderr, flush=True)
+    time.sleep(0.7)
+    finish("heartbeat ok", "heartbeat ok")
+    sys.exit(0)
+if mode == "large":
+    for index in range(1000):
+        emit({"type": "item.updated", "item": {"id": f"reasoning-{index}", "type": "reasoning", "text": "not mirrored"}})
+    finish("large ok", "large ok")
+    sys.exit(0)
+emit({"type": "turn.started"})
+emit({"type": "item.started", "item": {"id": "cmd-1", "type": "command_execution", "command": "python worker.py", "status": "in_progress"}})
+emit({"type": "item.completed", "item": {"id": "cmd-1", "type": "command_execution", "command": "python worker.py", "aggregated_output": "secret command output", "exit_code": 0, "status": "completed"}})
+emit({"type": "item.completed", "item": {"id": "file-1", "type": "file_change", "changes": [{"path": "src/app.py", "kind": "update"}], "status": "completed"}})
+emit({"type": "item.completed", "item": {"id": "mcp-1", "type": "mcp_tool_call", "server": "docs", "tool": "search", "status": "failed", "error": {"message": "tool failed"}}})
+emit({"type": "item.completed", "item": {"id": "web-1", "type": "web_search", "query": "Codex JSONL"}})
+emit({"type": "item.completed", "item": {"id": "reasoning-1", "type": "reasoning", "text": "private reasoning"}})
+emit({"type": "item.completed", "item": {"id": "todo-1", "type": "todo_list", "items": [{"text": "verify", "completed": True}]}})
+finish("event answer", "file answer")
 """
 
 FAKE_ACP_SCRIPT = r"""#!/usr/bin/env python3
@@ -250,8 +322,10 @@ class CliIntegrationTests(unittest.TestCase):
         self.repo.mkdir()
         init_git_repo(self.repo)
         self.fake_claude = write_exec(self.root / "fake_claude.py", FAKE_CLAUDE_SCRIPT)
+        self.fake_codex = write_exec(self.root / "fake_codex.py", FAKE_CODEX_SCRIPT)
         self.fake_acp = write_exec(self.root / "fake_acp.py", FAKE_ACP_SCRIPT)
         self.fake_claude_cmd = [sys.executable, self.fake_claude]
+        self.fake_codex_cmd = [sys.executable, self.fake_codex]
         self.fake_acp_cmd = [sys.executable, self.fake_acp]
 
     def tearDown(self) -> None:
@@ -277,6 +351,17 @@ class CliIntegrationTests(unittest.TestCase):
     def write_config(self, data: dict) -> None:
         self.cfg.parent.mkdir(parents=True, exist_ok=True)
         self.cfg.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+
+    def write_codex_config(self) -> None:
+        self.write_config({
+            "members": {"codex": {"kind": "codex", "cmd": self.fake_codex_cmd, "short": "GPT"}},
+            "tested": {"codex": {"at": "2026-12-10", "answers": True, "writes": True}},
+            "scenes": {},
+        })
+
+    def read_progress_log(self, res: subprocess.CompletedProcess[str]) -> str:
+        log_path = res.stderr.split("进度日志：", 1)[1].splitlines()[0].strip()
+        return Path(log_path).read_text(encoding="utf-8")
 
     def test_exit_4_unconfigured_and_exit_5_nested(self) -> None:
         res = self.run_cast("show")
@@ -668,6 +753,114 @@ class CliIntegrationTests(unittest.TestCase):
         self.assertIn("Not logged in", why)
         self.assertNotIn("sandbox", why)
 
+    def test_codex_stream_json_preserves_answer_session_and_logs_progress(self) -> None:
+        self.write_codex_config()
+        res = self.run_cast("run", "ask", str(self.repo), "hi", "--to", "codex")
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertIn("file answer", res.stdout)
+        self.assertIn("codex:codex-stream-1", res.stdout)
+        log_text = self.read_progress_log(res)
+        for expected in (
+            "[codex] session=codex-stream-1",
+            "[codex] command started python worker.py",
+            "[codex] command completed exit=0 python worker.py",
+            "[codex] file_change completed src/app.py",
+            "[codex] mcp=docs:search failed error=tool failed",
+            "[codex] web_search item.completed Codex JSONL",
+            "[codex] todo 1/1",
+            "[codex] answer received",
+            "[codex] turn completed input=11 cached=3 output=7",
+        ):
+            self.assertIn(expected, log_text)
+        self.assertNotIn("secret command output", log_text)
+        self.assertNotIn("private reasoning", log_text)
+
+    def test_codex_stream_without_legacy_headers_does_not_trip_guard(self) -> None:
+        self.write_codex_config()
+        res = self.run_cast("run", "ask", str(self.repo), "hi", "--to", "codex", extra_env={"MOCK_CODEX_MODE": "no_headers"})
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertIn("file answer", res.stdout)
+        self.assertNotIn("护栏已触发", res.stderr)
+
+    def test_codex_stream_still_rejects_mismatched_header(self) -> None:
+        self.write_codex_config()
+        res = self.run_cast("run", "ask", str(self.repo), "hi", "--to", "codex", extra_env={"MOCK_CODEX_MODE": "bad_sandbox"})
+        self.assertEqual(res.returncode, 3, res.stderr)
+        self.assertIn("没跑在预期的 sandbox", res.stderr)
+        self.assertIn("实际 read-only", res.stderr)
+
+    def test_codex_stream_uses_agent_message_fallback_and_preserves_resume(self) -> None:
+        self.write_codex_config()
+        res = self.run_cast(
+            "run", "ask", str(self.repo), "follow up", "--to", "codex", "--resume", "codex:previous-thread",
+            extra_env={"MOCK_CODEX_MODE": "event_answer"},
+        )
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertIn("event answer", res.stdout)
+        self.assertIn("codex:previous-thread", res.stdout)
+
+    def test_codex_stream_heartbeat_includes_recent_activity(self) -> None:
+        self.write_codex_config()
+        res = self.run_cast(
+            "run", "ask", str(self.repo), "hi", "--to", "codex",
+            extra_env={"MOCK_CODEX_MODE": "heartbeat", "AGENT_CAST_HEARTBEAT": "0.1"},
+        )
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertIn("最近活动：[codex] command started python worker.py", res.stderr)
+
+    def test_codex_stream_fatal_events_terminate_early(self) -> None:
+        self.write_codex_config()
+        for mode, expected in (("turn_failed", "approval request failed"), ("stream_error", "stream disconnected")):
+            with self.subTest(mode=mode):
+                started = time.monotonic()
+                res = self.run_cast(
+                    "run", "ask", str(self.repo), "hi", "--to", "codex",
+                    extra_env={"MOCK_CODEX_MODE": mode, "AGENT_CAST_RETRY_COOLDOWN": "0", "AGENT_CAST_HEARTBEAT": "0.05"},
+                )
+                elapsed = time.monotonic() - started
+                self.assertEqual(res.returncode, 2, res.stderr)
+                self.assertIn("Codex 报告失败", res.stderr)
+                self.assertIn(expected, res.stderr)
+                self.assertIn("会话 codex-stream-1", res.stderr)
+                self.assertNotIn("最近活动：[codex] fatal", res.stderr)
+                self.assertLess(elapsed, 15)
+
+    def test_codex_stream_tolerates_unknown_and_malformed_lines(self) -> None:
+        self.write_codex_config()
+        res = self.run_cast("run", "ask", str(self.repo), "hi", "--to", "codex", extra_env={"MOCK_CODEX_MODE": "malformed"})
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertIn("fallback answer", res.stdout)
+        log_text = self.read_progress_log(res)
+        self.assertIn("[codex-output] not json", log_text)
+        self.assertIn("[codex] event=future.event", log_text)
+
+        invalid = self.run_cast("run", "ask", str(self.repo), "hi", "--to", "codex", extra_env={"MOCK_CODEX_MODE": "invalid_only"})
+        self.assertEqual(invalid.returncode, 2)
+        self.assertIn("Codex 运行失败", invalid.stderr)
+
+    def test_codex_stream_rejects_empty_answer(self) -> None:
+        self.write_codex_config()
+        res = self.run_cast("run", "ask", str(self.repo), "hi", "--to", "codex", extra_env={"MOCK_CODEX_MODE": "empty"})
+        self.assertEqual(res.returncode, 2)
+        self.assertIn("Codex 运行失败", res.stderr)
+
+    def test_codex_stream_large_event_flow_does_not_deadlock(self) -> None:
+        self.write_codex_config()
+        res = self.run_cast("run", "ask", str(self.repo), "hi", "--to", "codex", extra_env={"MOCK_CODEX_MODE": "large"})
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertIn("large ok", res.stdout)
+
+    def test_codex_stream_timeout_still_terminates_process(self) -> None:
+        self.write_codex_config()
+        started = time.monotonic()
+        res = self.run_cast(
+            "run", "ask", str(self.repo), "hi", "--to", "codex",
+            extra_env={"MOCK_CODEX_MODE": "hang", "AGENT_CAST_TIMEOUT": "0.01"},
+        )
+        self.assertEqual(res.returncode, 2, res.stderr)
+        self.assertIn("没答完", res.stderr)
+        self.assertLess(time.monotonic() - started, 15)
+
     def test_resume_handles_colons_in_session_id_and_rejects_mismatch(self) -> None:
         self.write_config({
             "members": {
@@ -777,7 +970,7 @@ class CliIntegrationTests(unittest.TestCase):
         self.write_config({
             "members": {
                 "claude": {"kind": "claude", "cmd": self.fake_claude_cmd, "short": "Claude"},
-                "codex": {"kind": "codex", "cmd": self.fake_claude_cmd, "short": "GPT"},
+                "codex": {"kind": "codex", "cmd": self.fake_codex_cmd, "short": "GPT"},
                 "ro": {"kind": "claude", "cmd": self.fake_claude_cmd, "short": "只读君"},
             },
             "tested": {
@@ -797,7 +990,7 @@ class CliIntegrationTests(unittest.TestCase):
         self.write_config({
             "members": {
                 "claude": {"kind": "claude", "cmd": self.fake_claude_cmd, "short": "Claude"},
-                "codex": {"kind": "codex", "cmd": self.fake_claude_cmd, "short": "GPT"},
+                "codex": {"kind": "codex", "cmd": self.fake_codex_cmd, "short": "GPT"},
             },
             "tested": {
                 "claude": {"at": "2026-12-10", "answers": True, "writes": True},
@@ -847,7 +1040,7 @@ class CliIntegrationTests(unittest.TestCase):
     def test_show_summarizes_many_members_and_uses_friendly_onboarding_copy(self) -> None:
         members = {
             "claude": {"kind": "claude", "cmd": self.fake_claude_cmd, "short": "Claude"},
-            "codex": {"kind": "codex", "cmd": self.fake_claude_cmd, "short": "GPT"},
+            "codex": {"kind": "codex", "cmd": self.fake_codex_cmd, "short": "GPT"},
             "antigravity": {"kind": "agy", "cmd": self.fake_claude_cmd, "short": "Gemini"},
             "gemini": {"kind": "acp", "cmd": self.fake_claude_cmd, "short": "Gemini CLI"},
             "kimi": {"kind": "acp", "cmd": self.fake_claude_cmd, "short": "Kimi Code"},

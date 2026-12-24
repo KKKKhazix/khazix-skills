@@ -39,6 +39,7 @@ import sys
 import tempfile
 import threading
 import time
+from collections import deque
 from typing import Any, Callable, Iterator, Literal, Optional, TextIO, TypedDict
 
 try:
@@ -929,6 +930,227 @@ def _prepare_cli_prompt(prompt: str, cmd: Optional[list[str]] = None) -> tuple[s
     )
 
 
+def _short_value(value: Any, limit: int = 160) -> str:
+    text = " ".join(str(value).split())
+    return text if len(text) <= limit else text[: limit - 1] + "…"
+
+
+def _run_codex_stream(
+    args: list[str],
+    *,
+    cwd: str,
+    env: dict[str, str],
+    stdin_data: Optional[str],
+    log: TextIO,
+    timeout: float,
+    activity: Optional[dict[str, str]] = None,
+) -> tuple[int, str, str, str, str]:
+    launch = _normalize_launch_cmd(args)
+    try:
+        proc = subprocess.Popen(
+            launch,
+            cwd=cwd,
+            env=env,
+            stdin=subprocess.PIPE if stdin_data is not None else subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            bufsize=1,
+            start_new_session=(os.name == "posix"),
+        )
+    except OSError as err:
+        if err.errno == errno.E2BIG or getattr(err, "winerror", None) == 206:
+            raise Fail("任务内容超过系统单条命令的长度上限，请精简任务后再试", 1)
+        raise
+
+    stdout_queue: queue.Queue[Optional[str]] = queue.Queue()
+    stderr_lines: deque[str] = deque(maxlen=30)
+    log_lock = threading.Lock()
+    session = ""
+    event_answer = ""
+    fatal_error = ""
+
+    def write_log(line: str) -> None:
+        with log_lock:
+            cleaned = _strip_ansi(line).rstrip()
+            if activity is not None and cleaned.startswith("[codex]"):
+                activity["text"] = cleaned
+            log.write(cleaned + "\n")
+            log.flush()
+
+    def read_stdout() -> None:
+        try:
+            assert proc.stdout is not None
+            for line in proc.stdout:
+                stdout_queue.put(line)
+        except (OSError, ValueError):
+            pass
+        finally:
+            stdout_queue.put(None)
+
+    def read_stderr() -> None:
+        try:
+            assert proc.stderr is not None
+            for raw in proc.stderr:
+                line = _strip_ansi(raw).strip()
+                if not line:
+                    continue
+                stderr_lines.append(_short_value(line, 1000))
+                # Codex 的 sandbox/model/session 头部仍按原格式写日志，供现有守卫读取。
+                write_log(line)
+        except (OSError, ValueError):
+            pass
+
+    def feed_stdin() -> None:
+        try:
+            if proc.stdin is None:
+                return
+            if stdin_data:
+                proc.stdin.write(stdin_data)
+            proc.stdin.close()
+        except (BrokenPipeError, OSError, ValueError):
+            pass
+
+    def fail_fast(message: str) -> None:
+        nonlocal fatal_error
+        if fatal_error:
+            return
+        fatal_error = _short_value(message or "未知错误", 500)
+        if activity is not None:
+            activity["fatal"] = "1"
+        write_log(f"[codex] fatal={_short_value(fatal_error, 300)}")
+        say(f"Codex 报告失败：{_short_value(fatal_error, 300)}")
+        _terminate_process(proc)
+
+    def handle_event(event: dict[str, Any]) -> None:
+        nonlocal session, event_answer
+        event_type = str(event.get("type") or "")
+        if event_type == "thread.started":
+            session = str(event.get("thread_id") or session)
+            write_log(f"[codex] session={session}")
+            return
+        if event_type == "turn.started":
+            write_log("[codex] turn started")
+            return
+        if event_type == "turn.completed":
+            usage = event.get("usage")
+            usage = usage if isinstance(usage, dict) else {}
+            write_log(
+                f"[codex] turn completed input={usage.get('input_tokens', 0)} "
+                f"cached={usage.get('cached_input_tokens', 0)} output={usage.get('output_tokens', 0)}"
+            )
+            return
+        if event_type == "turn.failed":
+            error = event.get("error")
+            message = error.get("message") if isinstance(error, dict) else error
+            fail_fast(str(message or "turn.failed"))
+            return
+        if event_type == "error":
+            fail_fast(str(event.get("message") or "error"))
+            return
+        if event_type not in ("item.started", "item.updated", "item.completed"):
+            write_log(f"[codex] event={event_type or 'unknown'}")
+            return
+
+        if event_type == "item.updated":
+            return
+        item = event.get("item")
+        if not isinstance(item, dict):
+            write_log(f"[codex-output] {event_type} 缺少 item 对象")
+            return
+        item_type = str(item.get("type") or "unknown")
+        completed = event_type == "item.completed"
+        if item_type == "command_execution":
+            command = _short_value(item.get("command") or "", 180)
+            if completed:
+                write_log(
+                    f"[codex] command {item.get('status') or 'completed'} "
+                    f"exit={item.get('exit_code', '?')} {command}"
+                )
+            else:
+                write_log(f"[codex] command started {command}")
+            return
+        if item_type == "file_change":
+            changes = item.get("changes")
+            paths = [str(change.get("path")) for change in changes or [] if isinstance(change, dict) and change.get("path")]
+            summary = ", ".join(paths[:4]) + (f" +{len(paths) - 4}" if len(paths) > 4 else "")
+            write_log(f"[codex] file_change {item.get('status') or event_type} {_short_value(summary)}")
+            return
+        if item_type == "mcp_tool_call":
+            tool = f"{item.get('server') or '?'}:{item.get('tool') or '?'}"
+            error = item.get("error")
+            detail = f" error={_short_value(error.get('message'), 240)}" if isinstance(error, dict) else ""
+            write_log(f"[codex] mcp={tool} {item.get('status') or event_type}{detail}")
+            return
+        if item_type == "web_search":
+            write_log(f"[codex] web_search {event_type} {_short_value(item.get('query') or '')}")
+            return
+        if item_type == "agent_message":
+            if completed:
+                text = str(item.get("text") or "")
+                if text.strip():
+                    event_answer = text
+                write_log("[codex] answer received")
+            return
+        if item_type == "reasoning":
+            if completed:
+                write_log("[codex] reasoning completed")
+            return
+        if item_type == "todo_list":
+            items = item.get("items")
+            done = sum(1 for entry in items or [] if isinstance(entry, dict) and entry.get("completed"))
+            write_log(f"[codex] todo {done}/{len(items) if isinstance(items, list) else 0}")
+            return
+        if item_type == "error":
+            write_log(f"[codex] item_error={_short_value(item.get('message') or '', 300)}")
+            return
+        write_log(f"[codex] {event_type} item={item_type}")
+
+    stdout_thread = threading.Thread(target=read_stdout, daemon=True)
+    stderr_thread = threading.Thread(target=read_stderr, daemon=True)
+    stdout_thread.start()
+    stderr_thread.start()
+    if stdin_data is not None:
+        threading.Thread(target=feed_stdin, daemon=True).start()
+
+    deadline = time.time() + timeout
+    try:
+        while True:
+            remaining = deadline - time.time()
+            if remaining <= 0:
+                _terminate_process(proc)
+                raise subprocess.TimeoutExpired(launch, timeout)
+            try:
+                raw = stdout_queue.get(timeout=min(0.5, remaining))
+            except queue.Empty:
+                continue
+            if raw is None:
+                break
+            cleaned = _strip_ansi(raw).strip()
+            if not cleaned:
+                continue
+            try:
+                event = json.loads(cleaned)
+            except ValueError:
+                write_log(f"[codex-output] {_short_value(cleaned, 500)}")
+                continue
+            if not isinstance(event, dict):
+                write_log(f"[codex-output] {_short_value(cleaned, 500)}")
+                continue
+            handle_event(event)
+
+        remaining = max(0.1, deadline - time.time())
+        returncode = proc.wait(timeout=remaining)
+        stderr_thread.join(timeout=2)
+    except BaseException:
+        _terminate_process(proc)
+        raise
+
+    return returncode, session, event_answer, "\n".join(stderr_lines), fatal_error
+
+
 def call_codex(
     member: MemberConfig,
     model: str,
@@ -939,6 +1161,8 @@ def call_codex(
     resume: Optional[str],
     log: TextIO,
     deadline: float,
+    *,
+    activity: Optional[dict[str, str]] = None,
 ) -> CallResult:
     sandbox = "workspace-write"  # the same in every scene: what it may do is said in the prompt
     fd, out = tempfile.mkstemp(prefix="cast-answer.")
@@ -954,37 +1178,50 @@ def call_codex(
             args += ["-c", f"model={json.dumps(model)}"]
         if effort:
             args += ["-c", f"model_reasoning_effort={json.dumps(effort)}"]
-        args += ["-o", out] + ([resume] if resume else []) + ["-"]
+        args += ["--json", "-o", out] + ([resume] if resume else []) + ["-"]
         start = log.tell()
-        returncode, stdout = _run_subprocess(
+        returncode, stream_session, stream_answer, stderr_tail, fatal_error = _run_codex_stream(
             args,
             cwd=folder,
             env=environment(member),
             stdin_data=prompt or "",
-            stderr=log,
+            log=log,
             timeout=max(1.0, deadline - time.time()),
+            activity=activity,
         )
         header = _strip_ansi(_log_slice(log, start, 65536))
         file_answer = ""
         if os.path.exists(out):
             with open(out, encoding="utf-8", errors="replace") as f:
                 file_answer = f.read()
-        answer = file_answer if file_answer.strip() else stdout
+        answer = file_answer if file_answer.strip() else stream_answer
     finally:
         if os.path.exists(out):
             os.remove(out)
-    if (returncode != 0 and not file_answer.strip()) or not answer.strip():
-        tail = _log_tail(log, start) or _strip_ansi(stdout).strip()[-400:]
+    if fatal_error or (returncode != 0 and not file_answer.strip()) or not answer.strip():
+        tail = fatal_error or stderr_tail[-400:] or _log_tail(log, start)
         needs_login = bool(AUTH_ERROR_RE.search(tail))
-        prefix = "它还没登录，请用户自己在终端里登录一次：" if needs_login else f"Codex 运行失败（退出码 {returncode}）："
-        raise Fail(prefix + (tail or "看进度日志"))
+        if needs_login:
+            prefix = "它还没登录，请用户自己在终端里登录一次："
+        elif fatal_error:
+            prefix = "Codex 报告失败："
+        else:
+            prefix = f"Codex 运行失败（退出码 {returncode}）："
+        context = ""
+        if fatal_error:
+            context = (
+                f"（退出码 {returncode}，会话 {resume or stream_session or '无'}，"
+                f"进度日志 {getattr(log, 'name', '未知')}）"
+            )
+        raise Fail(prefix + (tail or "看进度日志") + context)
     found = re.search(r"^session id: (\S+)", header, re.M)
     problems: list[str] = []
     for label, want in (("sandbox", sandbox), ("model", model), ("reasoning effort", effort)):
         got = re.search(rf"^{label}: (\S+)", header, re.M)
-        if want and (not got or got.group(1) != want):
-            problems.append(f"没跑在预期的 {label} 上：要 {want}，实际 {got.group(1) if got else '读不到'}")
-    return {"answer": answer, "session": resume or (found.group(1) if found else ""), "problems": problems}
+        if want and got and got.group(1) != want:
+            problems.append(f"没跑在预期的 {label} 上：要 {want}，实际 {got.group(1)}")
+    session = resume or stream_session or (found.group(1) if found else "")
+    return {"answer": answer, "session": session, "problems": problems}
 
 
 def call_claude(
@@ -1407,16 +1644,29 @@ def call(
     )  # type: ignore[assignment]
     limit_min = limit_override if limit_override is not None else timeout_minutes()
     started, answered = time.time(), threading.Event()
+    log_start = log.tell()
+    activity: dict[str, str] = {}
 
     def still_waiting() -> None:
         # Most members print nothing until they finish. With no sign of life for minutes, a lead goes digging through
         # processes and this script's source to find out whether the run hung.
         while not answered.wait(HEARTBEAT):
-            say(f"还在等 {name}，已经 {int(time.time() - started) // 60} 分钟（最多等 {limit_min:g} 分钟），这是正常的，不用重派")
+            if activity.get("fatal"):
+                return
+            recent = activity.get("text", "")
+            suffix = f"；最近活动：{_short_value(recent, 180)}" if recent else ""
+            say(
+                f"还在等 {name}，已经 {int(time.time() - started) // 60} 分钟（最多等 {limit_min:g} 分钟）"
+                f"{suffix}。这是正常的，不用重派"
+            )
 
     threading.Thread(target=still_waiting, daemon=True).start()
-    log_start = log.tell()
     try:
+        if resolved_member["kind"] == "codex":
+            return call_codex(
+                resolved_member, model, effort, folder, prompt, write, resume, log, time.time() + limit_min * 60.0,
+                activity=activity,
+            )
         return CALL[resolved_member["kind"]](
             resolved_member, model, effort, folder, prompt, write, resume, log, time.time() + limit_min * 60.0
         )
