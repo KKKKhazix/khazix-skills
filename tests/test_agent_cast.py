@@ -91,14 +91,26 @@ if mode in ("fail_error", "auth"):
     print("Error: Not logged in. Run codex login.", file=sys.stderr, flush=True)
     sys.exit(1)
 emit({"type": "thread.started", "thread_id": session})
-if mode in ("turn_failed", "stream_error"):
+if mode == "turn_failed":
     emit({"type": "turn.started"})
-    if mode == "turn_failed":
-        emit({"type": "turn.failed", "error": {"message": "approval request failed"}})
-    else:
-        emit({"type": "error", "message": "stream disconnected"})
+    emit({"type": "turn.failed", "error": {"message": "approval request failed"}})
     time.sleep(30)
     sys.exit(0)
+if mode == "stream_error_auth":
+    emit({"type": "turn.started"})
+    emit({"type": "error", "message": "Please authenticate first"})
+    time.sleep(30)
+    sys.exit(0)
+if mode == "stream_error_retry":
+    emit({"type": "turn.started"})
+    emit({"type": "error", "message": "stream disconnected"})
+    time.sleep(0.2)
+    finish("retry recovered", "retry recovered")
+    sys.exit(0)
+if mode == "stream_error_fatal":
+    emit({"type": "turn.started"})
+    emit({"type": "error", "message": "stream disconnected"})
+    sys.exit(1)
 if mode == "hang":
     time.sleep(30)
     sys.exit(0)
@@ -753,6 +765,26 @@ class CliIntegrationTests(unittest.TestCase):
         self.assertIn("Not logged in", why)
         self.assertNotIn("sandbox", why)
 
+    def test_resume_handles_colons_in_session_id_and_rejects_mismatch(self) -> None:
+        self.write_config({
+            "members": {
+                "a": {"kind": "claude", "cmd": self.fake_claude_cmd, "short": "A"},
+                "b": {"kind": "claude", "cmd": self.fake_claude_cmd, "short": "B"},
+            },
+            "tested": {
+                "a": {"at": "2026-12-10", "answers": True, "writes": True},
+                "b": {"at": "2026-12-10", "answers": True, "writes": True},
+            },
+            "scenes": {},
+        })
+        ok = self.run_cast("run", "ask", str(self.repo), "hi", "--resume", "a:urn:uuid:1234", extra_env={"MOCK_MODE": "ok"})
+        self.assertEqual(ok.returncode, 0, ok.stderr)
+        self.assertIn("RESUME=urn:uuid:1234", ok.stdout)
+
+        bad = self.run_cast("run", "ask", str(self.repo), "hi", "--to", "b", "--resume", "a:urn:uuid:1234")
+        self.assertEqual(bad.returncode, 1)
+        self.assertIn("不一致", bad.stderr)
+
     def test_codex_stream_json_preserves_answer_session_and_logs_progress(self) -> None:
         self.write_codex_config()
         res = self.run_cast("run", "ask", str(self.repo), "hi", "--to", "codex")
@@ -808,9 +840,9 @@ class CliIntegrationTests(unittest.TestCase):
         self.assertEqual(res.returncode, 0, res.stderr)
         self.assertIn("最近活动：[codex] command started python worker.py", res.stderr)
 
-    def test_codex_stream_fatal_events_terminate_early(self) -> None:
+    def test_codex_stream_fatal_errors_terminate_early(self) -> None:
         self.write_codex_config()
-        for mode, expected in (("turn_failed", "approval request failed"), ("stream_error", "stream disconnected")):
+        for mode, expected in (("turn_failed", "approval request failed"), ("stream_error_auth", "Please authenticate first")):
             with self.subTest(mode=mode):
                 started = time.monotonic()
                 res = self.run_cast(
@@ -824,6 +856,21 @@ class CliIntegrationTests(unittest.TestCase):
                 self.assertIn("会话 codex-stream-1", res.stderr)
                 self.assertNotIn("最近活动：[codex] fatal", res.stderr)
                 self.assertLess(elapsed, 15)
+
+    def test_codex_stream_error_can_retry_and_recover(self) -> None:
+        self.write_codex_config()
+        res = self.run_cast("run", "ask", str(self.repo), "hi", "--to", "codex", extra_env={"MOCK_CODEX_MODE": "stream_error_retry"})
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertIn("retry recovered", res.stdout)
+        self.assertIn("等待重试或退出", res.stderr)
+        self.assertNotIn("Codex 报告失败", res.stderr)
+
+    def test_codex_stream_error_surfaces_on_failure_exit(self) -> None:
+        self.write_codex_config()
+        res = self.run_cast("run", "ask", str(self.repo), "hi", "--to", "codex", extra_env={"MOCK_CODEX_MODE": "stream_error_fatal"})
+        self.assertEqual(res.returncode, 2, res.stderr)
+        self.assertIn("stream disconnected", res.stderr)
+        self.assertIn("Codex 报告失败", res.stderr)
 
     def test_codex_stream_tolerates_unknown_and_malformed_lines(self) -> None:
         self.write_codex_config()
@@ -860,26 +907,6 @@ class CliIntegrationTests(unittest.TestCase):
         self.assertEqual(res.returncode, 2, res.stderr)
         self.assertIn("没答完", res.stderr)
         self.assertLess(time.monotonic() - started, 15)
-
-    def test_resume_handles_colons_in_session_id_and_rejects_mismatch(self) -> None:
-        self.write_config({
-            "members": {
-                "a": {"kind": "claude", "cmd": self.fake_claude_cmd, "short": "A"},
-                "b": {"kind": "claude", "cmd": self.fake_claude_cmd, "short": "B"},
-            },
-            "tested": {
-                "a": {"at": "2026-12-10", "answers": True, "writes": True},
-                "b": {"at": "2026-12-10", "answers": True, "writes": True},
-            },
-            "scenes": {},
-        })
-        ok = self.run_cast("run", "ask", str(self.repo), "hi", "--resume", "a:urn:uuid:1234", extra_env={"MOCK_MODE": "ok"})
-        self.assertEqual(ok.returncode, 0, ok.stderr)
-        self.assertIn("RESUME=urn:uuid:1234", ok.stdout)
-
-        bad = self.run_cast("run", "ask", str(self.repo), "hi", "--to", "b", "--resume", "a:urn:uuid:1234")
-        self.assertEqual(bad.returncode, 1)
-        self.assertIn("不一致", bad.stderr)
 
     def test_acp_resume_empty_config_and_unsupported_resume_no_cooldown(self) -> None:
         self.write_config({

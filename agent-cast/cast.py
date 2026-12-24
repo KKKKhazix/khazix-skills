@@ -944,7 +944,7 @@ def _run_codex_stream(
     log: TextIO,
     timeout: float,
     activity: Optional[dict[str, str]] = None,
-) -> tuple[int, str, str, str, str]:
+) -> tuple[int, str, str, str, str, str]:
     launch = _normalize_launch_cmd(args)
     try:
         proc = subprocess.Popen(
@@ -971,6 +971,7 @@ def _run_codex_stream(
     session = ""
     event_answer = ""
     fatal_error = ""
+    deferred_error = ""
 
     def write_log(line: str) -> None:
         with log_lock:
@@ -1025,7 +1026,7 @@ def _run_codex_stream(
         _terminate_process(proc)
 
     def handle_event(event: dict[str, Any]) -> None:
-        nonlocal session, event_answer
+        nonlocal session, event_answer, deferred_error
         event_type = str(event.get("type") or "")
         if event_type == "thread.started":
             session = str(event.get("thread_id") or session)
@@ -1035,6 +1036,7 @@ def _run_codex_stream(
             write_log("[codex] turn started")
             return
         if event_type == "turn.completed":
+            deferred_error = ""
             usage = event.get("usage")
             usage = usage if isinstance(usage, dict) else {}
             write_log(
@@ -1048,7 +1050,14 @@ def _run_codex_stream(
             fail_fast(str(message or "turn.failed"))
             return
         if event_type == "error":
-            fail_fast(str(event.get("message") or "error"))
+            message = str(event.get("message") or "error")
+            if AUTH_ERROR_RE.search(message):
+                fail_fast(message)
+                return
+            # JSONL 不保留 will_retry；先允许上游重试，最终由 turn.completed、退出状态或超时裁决。
+            deferred_error = _short_value(message, 500)
+            write_log(f"[codex] stream_error={_short_value(message, 300)}")
+            say(f"Codex 报告错误，等待重试或退出：{_short_value(message, 300)}")
             return
         if event_type not in ("item.started", "item.updated", "item.completed"):
             write_log(f"[codex] event={event_type or 'unknown'}")
@@ -1148,7 +1157,7 @@ def _run_codex_stream(
         _terminate_process(proc)
         raise
 
-    return returncode, session, event_answer, "\n".join(stderr_lines), fatal_error
+    return returncode, session, event_answer, "\n".join(stderr_lines), fatal_error, deferred_error
 
 
 def call_codex(
@@ -1180,7 +1189,7 @@ def call_codex(
             args += ["-c", f"model_reasoning_effort={json.dumps(effort)}"]
         args += ["--json", "-o", out] + ([resume] if resume else []) + ["-"]
         start = log.tell()
-        returncode, stream_session, stream_answer, stderr_tail, fatal_error = _run_codex_stream(
+        returncode, stream_session, stream_answer, stderr_tail, fatal_error, deferred_error = _run_codex_stream(
             args,
             cwd=folder,
             env=environment(member),
@@ -1198,17 +1207,18 @@ def call_codex(
     finally:
         if os.path.exists(out):
             os.remove(out)
-    if fatal_error or (returncode != 0 and not file_answer.strip()) or not answer.strip():
-        tail = fatal_error or stderr_tail[-400:] or _log_tail(log, start)
+    stream_error = fatal_error or deferred_error
+    if stream_error or (returncode != 0 and not file_answer.strip()) or not answer.strip():
+        tail = stream_error or stderr_tail[-400:] or _log_tail(log, start)
         needs_login = bool(AUTH_ERROR_RE.search(tail))
         if needs_login:
             prefix = "它还没登录，请用户自己在终端里登录一次："
-        elif fatal_error:
+        elif stream_error:
             prefix = "Codex 报告失败："
         else:
             prefix = f"Codex 运行失败（退出码 {returncode}）："
         context = ""
-        if fatal_error:
+        if stream_error:
             context = (
                 f"（退出码 {returncode}，会话 {resume or stream_session or '无'}，"
                 f"进度日志 {getattr(log, 'name', '未知')}）"
