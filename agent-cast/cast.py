@@ -948,7 +948,11 @@ def call_codex(
             member["cmd"]
             + ["exec"]
             + (["resume"] if resume else [])
-            + ["--skip-git-repo-check", "-c", f"sandbox_mode={json.dumps(sandbox)}"]
+            + [
+                "--skip-git-repo-check",
+                "-c", f"sandbox_mode={json.dumps(sandbox)}",
+                "-c", 'approval_policy="never"',
+            ]
         )
         if model:
             args += ["-c", f"model={json.dumps(model)}"]
