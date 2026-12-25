@@ -19,6 +19,20 @@
 
 无论你主力用的是 Claude Code、Codex 还是 Antigravity，电脑上装的其他工具都能随时叫来配合。国产工具（Kimi Code、通义千问、DeepSeek Harness、ZCode、MiniMax、CodeBuddy）和开源工具（OpenCode、Hermes、OpenClaw、pi）也一样支持。哪怕电脑上只装了一个工具，它也会另开一段全新对话换个视角再查一遍。
 
+## 新开还是接着聊
+
+说“让 Gemini 新开一段对话”或“继续上次的方案”，主助手会按你的选择处理。没说清时，它会先让你选。可以独立新开，也可以新开并带上当前讨论摘要。有历史记录时还能继续上次或浏览其他会话。界面支持单选时用卡片，否则回复数字即可。
+
+主助手调用 `run` 时用 `--project` 指定原项目，用 `--title` 给会话起个不含敏感信息的短标题。执行目录可以是临时副本。直接运行命令不会弹出菜单，省略项目时按执行目录归档。
+
+```sh
+python3 cast.py history . --to claude
+python3 cast.py history . --to claude --tree --all
+python3 cast.py history --global
+```
+
+三条命令分别查询当前项目最近一次会话、包含子项目的全部会话和所有项目的记录。历史索引保存在本机的 `state.json`，不收录问答正文。只有工具返回了会话 ID 才能记录，能否恢复取决于原工具。旧版只记录了轮次，成功续接后才会出现在列表里。
+
 ## 安装
 
 直接对你正在用的 AI 助手说这句话就行（打不开链接的话，也可以去 [Releases](https://github.com/KKKKhazix/khazix-skills/releases) 下载 `agent-cast` 独立包交给它）：
