@@ -169,6 +169,7 @@ class Fail(Exception):
     def __init__(self, message: str, code: int = 2) -> None:
         super().__init__(message)
         self.code = code
+        self.busy = False  # the member is already running: turned away, not a failure of theirs
 
 
 def say(message: str) -> None:
@@ -212,6 +213,69 @@ def state_lock() -> Iterator[None]:
                         raise
                     time.sleep(0.05)
         try:
+            yield
+        finally:
+            if fcntl is not None:
+                fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)
+            elif msvcrt is not None:
+                try:
+                    lock_file.seek(0)
+                    msvcrt.locking(lock_file.fileno(), msvcrt.LK_UNLCK, 1)
+                except OSError:
+                    pass
+
+
+def member_lock_path(name: str) -> str:
+    safe = re.sub(r"[^A-Za-z0-9._-]", "_", name)
+    return os.path.join(os.path.dirname(config_path()), "locks", f"{safe}.lock")
+
+
+@contextlib.contextmanager
+def member_lock(name: str, scene_id: str, folder: str) -> Iterator[None]:
+    """One run per member at a time. A second concurrent call to the same member is turned
+    away at once instead of spawning another CLI process into empty logs; different members
+    still run side by side. The OS lock is the mechanism (released by the kernel if the
+    holder crashes, so a leftover file never blocks); the JSON after the first byte is only
+    there so the turned-away caller can say who is running. The file itself is kept:
+    deleting it would let two processes lock different inodes and both think they won."""
+    path = member_lock_path(name)
+    os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+    with open(path, "a+b") as lock_file:
+        lock_file.seek(0, os.SEEK_END)
+        if lock_file.tell() == 0:
+            lock_file.write(b" ")
+            lock_file.flush()
+        lock_file.seek(0)
+        try:
+            if fcntl is not None:
+                fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            elif msvcrt is not None:
+                msvcrt.locking(lock_file.fileno(), msvcrt.LK_NBLCK, 1)  # byte 0 only; the JSON stays readable
+        except OSError as lock_err:
+            if lock_err.errno not in (errno.EAGAIN, errno.EWOULDBLOCK, errno.EACCES, errno.EDEADLK):
+                raise  # a real locking failure, not contention: fail closed with the real error
+            holder: dict[str, Any] = {}
+            try:
+                lock_file.seek(1)
+                parsed = json.loads(lock_file.read().decode("utf-8", "replace") or "{}")
+                holder = parsed if isinstance(parsed, dict) else {}
+            except (OSError, ValueError):
+                pass
+            detail = ""
+            if holder.get("scene"):
+                started = holder.get("started_at")
+                waited = f"，已跑 {max(0, int(time.time() - float(started)))} 秒" if isinstance(started, (int, float)) and started else ""
+                detail = f"（场景 {holder['scene']}，目录 {holder.get('folder', '?')}，PID {holder.get('pid', '?')}{waited}）"
+            err = Fail(f"成员 {name} 正在跑{detail}，同一成员不能并发调用：等它跑完再派，或改用其他成员。", 2)
+            err.busy = True
+            raise err
+        try:
+            info = {"pid": os.getpid(), "scene": scene_id, "folder": folder, "started_at": time.time()}
+            lock_file.seek(0)
+            lock_file.write((" " + json.dumps(info, ensure_ascii=False)).encode("utf-8"))
+            lock_file.truncate()
+            lock_file.flush()
+            os.fsync(lock_file.fileno())
             yield
         finally:
             if fcntl is not None:
@@ -1414,20 +1478,21 @@ def call(
         while not answered.wait(HEARTBEAT):
             say(f"还在等 {name}，已经 {int(time.time() - started) // 60} 分钟（最多等 {limit_min:g} 分钟），这是正常的，不用重派")
 
-    threading.Thread(target=still_waiting, daemon=True).start()
-    log_start = log.tell()
-    try:
-        return CALL[resolved_member["kind"]](
-            resolved_member, model, effort, folder, prompt, write, resume, log, time.time() + limit_min * 60.0
-        )
-    except subprocess.TimeoutExpired:
-        tail = " ".join(_log_tail(log, log_start, 240).split())
-        detail = f"（最后日志：{tail}）" if tail else ""
-        raise Fail(f"超过 {limit_min:g} 分钟没答完，已停下{detail}")
-    except FileNotFoundError:
-        raise Fail(f"找不到 {name} 的程序：{resolved_member['cmd'][0]}，重新跑一次 setup", 1)
-    finally:
-        answered.set()
+    with member_lock(name, scene["id"] if scene else "test", folder):
+        threading.Thread(target=still_waiting, daemon=True).start()
+        log_start = log.tell()
+        try:
+            return CALL[resolved_member["kind"]](
+                resolved_member, model, effort, folder, prompt, write, resume, log, time.time() + limit_min * 60.0
+            )
+        except subprocess.TimeoutExpired:
+            tail = " ".join(_log_tail(log, log_start, 240).split())
+            detail = f"（最后日志：{tail}）" if tail else ""
+            raise Fail(f"超过 {limit_min:g} 分钟没答完，已停下{detail}")
+        except FileNotFoundError:
+            raise Fail(f"找不到 {name} 的程序：{resolved_member['cmd'][0]}，重新跑一次 setup", 1)
+        finally:
+            answered.set()
 
 
 # ---------- commands ----------
@@ -1804,6 +1869,8 @@ def test(args: list[str]) -> None:
             try:
                 got = call(config, name, None, folder, PROBE, True, None, log, limit_override=probe_limit)
             except Fail as error:
+                if error.busy:
+                    raise  # already running elsewhere: not a failed probe, record nothing
                 got = {"answer": "", "problems": [str(error)]}
             wrote = os.path.exists(os.path.join(folder, "probe.txt"))
             answer_text = got["answer"].strip()
@@ -1950,6 +2017,8 @@ def run(args: list[str]) -> None:
             try:
                 got = call(config, name, scene, folder, prompt, scene["write"], resume or None, log, once)
             except Fail as err:
+                if err.busy:
+                    raise  # already running elsewhere: not this member's failure, no cooldown note
                 if err.code == 2:
                     note_failure(name, str(err))
                     m_info = config["members"][name]
