@@ -105,12 +105,12 @@ codex plugin add khazix-skills@khazix-skills
 **开箱即用，随时扩展**
 
 - 只需 Python 3.9+，零外部依赖。首次自动扫描本机已安装的命令行工具，用到谁直接叫就行，无需提前折腾。
-- 内置 15 个工具的自动识别：Codex、Claude Code、Antigravity、智谱 ZCode、OpenClaw，以及通过 ACP 协议接入的 Gemini CLI、Grok Build（原 Cursor）、OpenCode、Hermes Agent、pi、DeepSeek Harness、CodeBuddy、Qwen Code、Kimi Code、MiniMax Code。
+- 内置 16 个工具的自动识别：Codex、Claude Code、Antigravity、智谱 ZCode、OpenClaw，以及通过 ACP 协议接入的 Gemini CLI、Grok Build（原 Cursor）、OpenCode、Hermes Agent、pi、DeepSeek Harness、CodeBuddy、Qwen Code、Kimi Code、MiniMax Code、AtomCode。
 - 默认设置随时能调（换模型、改思考深度、换优先顺序），也支持自定义自己的场景，或者把你自己的 Agent 接进来做二次开发。
 
 **几点说明**
 
-- macOS / Linux / Windows 都能用（需要 Python 3.9+）：15 个工具都在 macOS 上实机跑通过，Windows 和 Linux 已做跨平台适配并过了三端测试；注意要叫来配合的工具必须先装好命令行版并登录，光有网页版不行。
+- macOS / Linux / Windows 都能用（需要 Python 3.9+）：除 AtomCode 外的 15 个工具都在 macOS 上实机跑通过（AtomCode 在 Linux 上用模拟模型跑通），Windows 和 Linux 已做跨平台适配并过了三端测试；注意要叫来配合的工具必须先装好命令行版并登录，光有网页版不行。
 - 只读场景靠提示约束加事后比对目录，不是系统级的硬隔离，**别拿它去审来历不明的外部代码或陌生仓库**。
 - 配置存在 `~/.config/agent-cast/`，多个助手共用一份，里面不存任何密钥。
 
