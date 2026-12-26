@@ -4,7 +4,7 @@
 
 ## 改动和发版
 
-- `aihot/` 是 AIHOT 官方发行文件的镜像，要和 https://aihot.news/aihot-skill/ 下的同名文件逐字节一致，两边不会自动同步。动这个仓库前先比对：`aihot/` 里除 `.gitignore` 以外的每个文件，和线上同名文件的 SHA256 都一样才算一致。对不上就整份照线上同步，不单改镜像，也不单独重算 `manifest.sha256`。外部 PR 改到 `aihot/` 的不收，回复里说明它的源头在 AIHOT。
+- `aihot/` 是 AIHOT 官方发行文件的镜像，要和 https://aihot.news/aihot-skill/ 下的同名文件逐字节一致，两边不会自动同步。改镜像前和发 Release 前核对一次。`aihot/` 里除 `.gitignore` 以外的每个文件，和线上同名文件的 SHA256 都一样才算一致。对不上就整份照线上同步，不单改镜像，也不单独重算 `manifest.sha256`。外部 PR 改到 `aihot/` 的不收，回复里说明它的源头在 AIHOT。
 - 改了 Skill 实际安装的内容，就升 `.claude-plugin/marketplace.json` 的 `version`（修正加第三位，新能力加第二位），可以推在对方分支上一起合。进了 main 再照上一版 Release 发新版：用 `git archive` 打包，每个 Skill 一个包，内容是根目录的 `LICENSE` 加这个 Skill 的目录；完整包带 `khazix-skills-<版本>/` 前缀（`.gitattributes` 已排除维护文档、脚本与测试）；附 `SHA256SUMS`；说明写清改了什么、谢谁。
 - 只改 README、STATES.md、AGENTS.md、测试或 CI 的，不升版本，不发 Release。
 - 测安装和更新时，把 `CLAUDE_CONFIG_DIR`、`CODEX_HOME` 指向临时目录，不碰本机配置。

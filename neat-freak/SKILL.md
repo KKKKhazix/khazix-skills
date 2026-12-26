@@ -2,9 +2,8 @@
 name: neat-freak
 description: >-
   干完活的知识收尾：把项目文档、CLAUDE.md/AGENTS.md 等规则文件、Agent 记忆和会话留下的临时文件，对齐到代码和线上的真实现状，让下一个会话或接手的人读到的是唯一、正确的现役答案。触发：用户点名 "neat-freak"、"洁癖"、"/neat"，或明确的知识收尾意图——开发后同步文档与记忆、CLAUDE.md/记忆过期或冲突、交接前清场、审计规则是否被遵守（"把文档和记忆整理一下"、"docs 和代码对不上了"）。不触发：纯写代码/重构/调试、整理数据或文稿（JSON、周报、changelog）、没有项目知识语境的裸"整理"。
-compatibility: Requires filesystem read access. Writes and destructive actions follow the active agent, workspace, and user authorization rules. Git and rg improve verification; scripts/audit-inventory.sh needs Bash — without it, do the equivalent checks manually. Works on any Agent Skills platform.
 metadata:
-  version: "4.0.0"
+  version: "4.0.1"
   category: knowledge-governance
 ---
 
@@ -42,9 +41,9 @@ metadata:
 
 ### 1. 先列全，再判断
 
-漏掉某个文件是这件事最容易出的错，所以先机械地列一遍，不靠印象。在本 Skill 目录下运行 `scripts/audit-inventory.sh <项目根>`。它只读，会列出生效的规则文件链、全部 Markdown、软链状态、git 状态和根目录条目。没有 Bash 就手动列同样的东西。
+在当前平台的读取权限内盘点，Git 和 rg 可辅助核对。写入和删除遵守用户授权与工作区约束。在本 Skill 目录运行 `scripts/audit-inventory.sh <项目根>`，已有等效清单可复用。脚本只读，列出 Git 状态、根目录、上级规则候选和项目内的 Markdown、常见规则与工作流。标出软链和断链，不跟进目录链接，跳过依赖、构建与缓存目录。没有 Bash 就用现有工具核对。
 
-然后读规则文件、README、文档索引，以及和这次改动有关的文档。小项目全读。大仓库不必把每篇文档都读进来，从这次的改动和它牵连的引用查起，发现矛盾再扩大。
+按路径标出的规则、文档、归档和样例只供筛选。结合实际加载入口和适用目录判断生效范围。先读相关规则、索引和受到影响的引用，遇到矛盾或漏项再扩大。链接先核对真实路径和读取权限，同一范围指向同一内容读一次，保留各入口。不同范围的同文规则分别核对。历史资料和测试样例按需查看，不作为现行指令。
 
 规则文件和记忆在各平台放在哪、按什么顺序加载、哪些可以改，见 [references/agent-paths.md](references/agent-paths.md)。不同平台的记忆不是一回事，别把一个平台的规矩套到另一个上。
 
