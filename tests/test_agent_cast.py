@@ -668,6 +668,38 @@ class CliIntegrationTests(unittest.TestCase):
         self.assertIn("Not logged in", why)
         self.assertNotIn("sandbox", why)
 
+    def test_codex_exec_disables_interactive_approval(self) -> None:
+        fake_codex = write_exec(
+            self.root / "fake_codex.py",
+            "#!/usr/bin/env python3\n"
+            "import sys\n"
+            "args = sys.argv[1:]\n"
+            "sys.stdin.read()\n"
+            "print('sandbox: workspace-write', file=sys.stderr)\n"
+            "print('session id: fake-1', file=sys.stderr)\n"
+            "mode = 'resume=' + str('resume' in args)\n"
+            "overrides = [mode] + [args[i + 1] for i, arg in enumerate(args[:-1]) if arg == '-c']\n"
+            "out = args[args.index('-o') + 1]\n"
+            "open(out, 'w', encoding='utf-8').write('\\n'.join(overrides))\n",
+        )
+        self.write_config({
+            "members": {"codex": {"kind": "codex", "cmd": [sys.executable, fake_codex], "short": "GPT"}},
+            "tested": {"codex": {"at": "2026-12-10", "answers": True, "writes": True}},
+            "scenes": {},
+        })
+        res = self.run_cast("run", "ask", str(self.repo), "hi", "--to", "codex")
+        self.assertEqual(res.returncode, 0, res.stderr)
+        lines = res.stdout.splitlines()
+        self.assertIn("resume=False", lines)
+        self.assertTrue(any(line.startswith("sandbox_mode=") for line in lines), res.stdout)
+        self.assertIn('approval_policy="never"', lines)
+
+        resumed = self.run_cast("run", "ask", str(self.repo), "follow up", "--resume", "codex:fake-1")
+        self.assertEqual(resumed.returncode, 0, resumed.stderr)
+        resumed_lines = resumed.stdout.splitlines()
+        self.assertIn("resume=True", resumed_lines)
+        self.assertIn('approval_policy="never"', resumed_lines)
+
     def test_resume_handles_colons_in_session_id_and_rejects_mismatch(self) -> None:
         self.write_config({
             "members": {
