@@ -24,7 +24,7 @@ KNOWN_FLAGS = {
     "--me", "--to", "--resume", "--first", "--order", "--for", "--model", "--effort",
     "--env-file", "--allow-dirty", "--force", "--diff",
     "--acp", "--output-format", "--print-timeout", "--conversation", "--settings",
-    "--permission-mode", "--skip-git-repo-check",
+    "--permission-mode", "--skip-git-repo-check", "--verbose",
     "--no-optional-locks", "--porcelain", "--no-pager", "--depth",
 }
 BUILTIN_NAMES = set(dir(builtins)) | {"__name__", "__file__", "__doc__", "__package__", "__spec__"}

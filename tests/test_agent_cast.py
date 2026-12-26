@@ -27,32 +27,44 @@ import json, os, sys
 args = sys.argv[1:]
 prompt = sys.stdin.read()
 mode = os.environ.get("MOCK_MODE", "ok")
+def emit(data):
+    print(json.dumps(data, ensure_ascii=False), flush=True)
+def emit_result(data):
+    session_id = data.get("session_id") or "sess-1"
+    emit({"type": "system", "subtype": "init", "session_id": session_id, "model": "fake-claude", "tools": []})
+    data.setdefault("session_id", session_id)
+    data.setdefault("num_turns", 1)
+    data.setdefault("duration_ms", 7)
+    data.setdefault("total_cost_usd", 0.001)
+    data.setdefault("usage", {"input_tokens": 11, "output_tokens": 7, "cache_read_input_tokens": 3, "cache_creation_input_tokens": 2})
+    data["type"] = "result"
+    emit(data)
 if mode == "echo_prompt":
     resume_id = args[args.index("--resume") + 1] if "--resume" in args else ""
-    print(json.dumps({"result": prompt, "session_id": resume_id or "sess-1"}, ensure_ascii=False))
+    emit_result({"result": prompt, "session_id": resume_id or "sess-1"})
     sys.exit(0)
 if mode == "echo_args":
-    print(json.dumps({"result": " ".join(args), "session_id": "s-args"}))
+    emit_result({"result": " ".join(args), "session_id": "s-args"})
     sys.exit(0)
 if mode == "echo_env":
     val = os.environ.get("CUSTOM_PROVIDER_TOKEN", "")
-    print(json.dumps({"result": f"env={val}", "session_id": "s-env"}))
+    emit_result({"result": f"env={val}", "session_id": "s-env"})
     sys.exit(0)
 if mode == "slow_ok":
     import time
     time.sleep(2)
-    print(json.dumps({"result": "ok", "session_id": "s-slow"}))
+    emit_result({"result": "ok", "session_id": "s-slow"})
     sys.exit(0)
 if mode == "fail_error":
-    print(json.dumps({"is_error": True, "result": "Please authenticate first"}))
+    emit_result({"is_error": True, "result": "Please authenticate first"})
     sys.exit(0)
 if mode == "empty":
-    print(json.dumps({"result": "", "session_id": "s-empty"}))
+    emit_result({"result": "", "session_id": "s-empty"})
     sys.exit(0)
 if mode == "write_always":
     with open("probe.txt", "w", encoding="utf-8") as f:
         f.write("ok")
-    print(json.dumps({"result": "好了", "session_id": "s-w"}))
+    emit_result({"result": "好了", "session_id": "s-w"})
     sys.exit(0)
 if mode == "commit":
     with open("touched.txt", "w", encoding="utf-8") as f:
@@ -60,11 +72,20 @@ if mode == "commit":
     import subprocess
     subprocess.run(["git", "add", "touched.txt"], check=True)
     subprocess.run(["git", "commit", "-m", "sneaky"], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    print(json.dumps({"result": "done", "session_id": "s-commit"}))
+    emit_result({"result": "done", "session_id": "s-commit"})
+    sys.exit(0)
+if mode == "tool_ok":
+    emit({"type": "assistant", "message": {"content": [{"type": "tool_use", "name": "Read", "input": {"file_path": "README.md"}}]}})
+    emit_result({"result": "tool ok", "session_id": "s-tool"})
+    sys.exit(0)
+if mode == "warn":
+    emit({"type": "assistant", "message": {"content": [{"type": "tool_use", "name": "Read", "input": {"file_path": "README.md"}}]}})
+    print('[claude-code:unrecognized_model] {"model":"fake-claude"}', file=sys.stderr, flush=True)
+    emit_result({"result": "warn ok", "session_id": "s-warn", "hasUnknownModelCost": True})
     sys.exit(0)
 resume_id = args[args.index("--resume") + 1] if "--resume" in args else ""
 sid = resume_id or "sess-1"
-print(json.dumps({"result": f"ECHO_PROMPT_LEN={len(prompt)}|RESUME={resume_id}", "session_id": sid}))
+emit_result({"result": f"ECHO_PROMPT_LEN={len(prompt)}|RESUME={resume_id}", "session_id": sid})
 """
 
 FAKE_ACP_SCRIPT = r"""#!/usr/bin/env python3
@@ -667,6 +688,30 @@ class CliIntegrationTests(unittest.TestCase):
         self.assertIn("还没登录", why)
         self.assertIn("Not logged in", why)
         self.assertNotIn("sandbox", why)
+
+    def test_claude_stream_json_reports_progress_warnings_and_metrics(self) -> None:
+        self.write_config({
+            "members": {"claude": {"kind": "claude", "cmd": self.fake_claude_cmd, "short": "Claude"}},
+            "tested": {"claude": {"at": "2026-12-12", "answers": True}},
+            "scenes": {},
+        })
+        res = self.run_cast(
+            "run", "ask", str(self.repo), "ping", "--to", "claude", extra_env={"MOCK_MODE": "warn"}
+        )
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertIn("warn ok", res.stdout)
+        self.assertIn("unrecognized_model", res.stderr)
+        self.assertIn("未知成本", res.stderr)
+        self.assertIn("API 轮次 1", res.stderr)
+        self.assertIn("工具调用 1", res.stderr)
+        self.assertIn("token 23", res.stderr)
+        self.assertIn("费用 $0.0010", res.stderr)
+
+        log_path = res.stderr.split("进度日志：", 1)[1].splitlines()[0].strip()
+        log_text = Path(log_path).read_text(encoding="utf-8")
+        self.assertIn("[claude] session=s-warn model=fake-claude tools=0", log_text)
+        self.assertIn("[claude] tool=Read file_path=README.md", log_text)
+        self.assertIn("[claude] result turns=1 cost_usd=0.001 is_error=False", log_text)
 
     def test_resume_handles_colons_in_session_id_and_rejects_mismatch(self) -> None:
         self.write_config({

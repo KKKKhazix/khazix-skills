@@ -39,6 +39,7 @@ import sys
 import tempfile
 import threading
 import time
+from collections import deque
 from typing import Any, Callable, Iterator, Literal, Optional, TextIO, TypedDict
 
 try:
@@ -126,10 +127,12 @@ class CallResult(TypedDict, total=False):
     answer: str
     session: str
     problems: list[str]
+    warnings: list[str]
+    metrics: dict[str, Any]
     info: dict[str, list[Any]]
 
 
-VERSION = "0.1.0"
+VERSION = "0.1.1"
 HERE = os.path.dirname(os.path.realpath(__file__))
 CONFIG = os.environ.get("AGENT_CAST_CONFIG") or os.path.expanduser("~/.config/agent-cast/config.json")
 MARK = "AGENT_CAST_ACTIVE"  # set for every dispatched agent, so one that finds this skill can't dispatch again
@@ -987,6 +990,221 @@ def call_codex(
     return {"answer": answer, "session": resume or (found.group(1) if found else ""), "problems": problems}
 
 
+def _short_value(value: Any, limit: int = 140) -> str:
+    text = " ".join(str(value).split())
+    return text if len(text) <= limit else text[: limit - 1] + "…"
+
+
+def _claude_tool_summary(block: dict[str, Any]) -> str:
+    name = str(block.get("name") or "tool")
+    raw_input = block.get("input")
+    if not isinstance(raw_input, dict):
+        return name
+    for key in ("file_path", "path", "pattern", "glob", "query", "url", "command", "description"):
+        value = raw_input.get(key)
+        if value:
+            return f"{name} {key}={_short_value(value)}"
+    return name
+
+
+def _run_claude_stream(
+    args: list[str],
+    *,
+    cwd: str,
+    env: dict[str, str],
+    stdin_data: Optional[str],
+    log: TextIO,
+    timeout: float,
+) -> tuple[int, list[dict[str, Any]], str, list[str], int]:
+    """Run Claude with stream-json while mirroring concise progress into the cast log."""
+    launch = _normalize_launch_cmd(args)
+    try:
+        proc = subprocess.Popen(
+            launch,
+            cwd=cwd,
+            env=env,
+            stdin=subprocess.PIPE if stdin_data is not None else subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            bufsize=1,
+            start_new_session=(os.name == "posix"),
+        )
+    except OSError as err:
+        if err.errno == errno.E2BIG or getattr(err, "winerror", None) == 206:
+            raise Fail("任务内容超过系统单条命令的长度上限，请精简任务后再试", 1)
+        raise
+
+    stdout_queue: queue.Queue[Optional[str]] = queue.Queue()
+    stderr_lines: deque[str] = deque(maxlen=20)
+    warnings: list[str] = []
+    events: list[dict[str, Any]] = []
+    log_lock = threading.Lock()
+
+    def write_log(line: str) -> None:
+        with log_lock:
+            log.write(_strip_ansi(line).rstrip() + "\n")
+            log.flush()
+
+    def read_stdout() -> None:
+        try:
+            assert proc.stdout is not None
+            for line in proc.stdout:
+                stdout_queue.put(line)
+        finally:
+            stdout_queue.put(None)
+
+    def read_stderr() -> None:
+        try:
+            assert proc.stderr is not None
+            for raw in proc.stderr:
+                line = _strip_ansi(raw).strip()
+                if not line:
+                    continue
+                stderr_lines.append(line)
+                if re.search(r"warn|unrecognized_model|deprecated", line, re.I):
+                    warnings.append(_short_value(line, 300))
+                write_log(f"[claude-stderr] {line}")
+        except (OSError, ValueError):
+            pass
+
+    def feed_stdin() -> None:
+        try:
+            if proc.stdin is None:
+                return
+            if stdin_data:
+                proc.stdin.write(stdin_data)
+            proc.stdin.close()
+        except (BrokenPipeError, OSError, ValueError):
+            pass
+
+    stderr_thread = threading.Thread(target=read_stderr, daemon=True)
+    threading.Thread(target=read_stdout, daemon=True).start()
+    stderr_thread.start()
+    if stdin_data is not None:
+        threading.Thread(target=feed_stdin, daemon=True).start()
+
+    deadline = time.time() + timeout
+    try:
+        while True:
+            remaining = deadline - time.time()
+            if remaining <= 0:
+                _terminate_process(proc)
+                raise subprocess.TimeoutExpired(launch, timeout)
+            try:
+                raw = stdout_queue.get(timeout=min(0.5, remaining))
+            except queue.Empty:
+                continue
+            if raw is None:
+                break
+            cleaned = _strip_ansi(raw).strip()
+            if not cleaned:
+                continue
+            try:
+                event = json.loads(cleaned)
+            except ValueError:
+                write_log(f"[claude-output] {_short_value(cleaned, 500)}")
+                continue
+            if not isinstance(event, dict):
+                continue
+            events.append(event)
+            event_type = str(event.get("type") or "")
+            subtype = str(event.get("subtype") or "")
+            if event_type == "system" and subtype == "init":
+                tools = event.get("tools")
+                tool_count = len(tools) if isinstance(tools, list) else 0
+                write_log(
+                    f"[claude] session={event.get('session_id', '')} "
+                    f"model={event.get('model', '')} tools={tool_count}"
+                )
+            elif event_type == "system" and subtype == "api_retry":
+                write_log(
+                    f"[claude] retry={event.get('attempt', '?')}/{event.get('max_retries', '?')} "
+                    f"error={event.get('error', '')} delay_ms={event.get('retry_delay_ms', '')}"
+                )
+            elif event_type == "assistant":
+                message = event.get("message")
+                content = message.get("content") if isinstance(message, dict) else None
+                if isinstance(content, list):
+                    for block in content:
+                        if isinstance(block, dict) and block.get("type") == "tool_use":
+                            write_log(f"[claude] tool={_claude_tool_summary(block)}")
+                if event.get("is_api_error_message"):
+                    write_log(f"[claude] api_error={_short_value(event.get('error') or 'unknown')}")
+            elif event_type == "result":
+                write_log(
+                    f"[claude] result turns={event.get('num_turns', '?')} "
+                    f"cost_usd={event.get('total_cost_usd', '?')} is_error={event.get('is_error', False)}"
+                )
+
+        remaining = max(0.1, deadline - time.time())
+        returncode = proc.wait(timeout=remaining)
+        stderr_thread.join()
+    except BaseException:
+        _terminate_process(proc)
+        raise
+
+    stderr_tail = "\n".join(stderr_lines)
+    return returncode, events, stderr_tail, list(dict.fromkeys(warnings)), proc.pid
+
+
+def _claude_usage_totals(result: dict[str, Any]) -> dict[str, int]:
+    totals = {
+        "input_tokens": 0,
+        "output_tokens": 0,
+        "cache_read_tokens": 0,
+        "cache_creation_tokens": 0,
+    }
+    usage = result.get("usage")
+    if isinstance(usage, dict):
+        totals["input_tokens"] = int(usage.get("input_tokens") or 0)
+        totals["output_tokens"] = int(usage.get("output_tokens") or 0)
+        totals["cache_read_tokens"] = int(usage.get("cache_read_input_tokens") or 0)
+        totals["cache_creation_tokens"] = int(usage.get("cache_creation_input_tokens") or 0)
+    if any(totals.values()):
+        return totals
+    model_usage = result.get("modelUsage")
+    if isinstance(model_usage, dict):
+        for usage in model_usage.values():
+            if not isinstance(usage, dict):
+                continue
+            totals["input_tokens"] += int(usage.get("inputTokens") or 0)
+            totals["output_tokens"] += int(usage.get("outputTokens") or 0)
+            totals["cache_read_tokens"] += int(usage.get("cacheReadInputTokens") or 0)
+            totals["cache_creation_tokens"] += int(usage.get("cacheCreationInputTokens") or 0)
+    return totals
+
+
+def _format_call_metrics(result: CallResult) -> str:
+    metrics = result.get("metrics")
+    if not metrics:
+        return ""
+    parts: list[str] = []
+    duration_ms = metrics.get("duration_ms")
+    if isinstance(duration_ms, (int, float)):
+        seconds = duration_ms / 1000.0
+        parts.append(f"耗时 {seconds:.1f} 秒")
+    for key, label in (("api_requests", "API 轮次"), ("tool_calls", "工具调用")):
+        value = metrics.get(key)
+        if isinstance(value, int):
+            parts.append(f"{label} {value}")
+    tokens = metrics.get("tokens")
+    if isinstance(tokens, dict):
+        total = sum(int(tokens.get(key) or 0) for key in tokens)
+        if total:
+            parts.append(
+                f"token {total}"
+                f"（输入 {tokens.get('input_tokens', 0)}，输出 {tokens.get('output_tokens', 0)}）"
+            )
+    cost = metrics.get("cost_usd")
+    if isinstance(cost, (int, float)):
+        suffix = "，模型成本可能为估算" if metrics.get("has_unknown_cost") else ""
+        parts.append(f"费用 ${cost:.4f}{suffix}")
+    return "调用摘要：" + "，".join(parts) if parts else ""
+
+
 def call_claude(
     member: MemberConfig,
     model: str,
@@ -998,7 +1216,7 @@ def call_claude(
     log: TextIO,
     deadline: float,
 ) -> CallResult:
-    args = member["cmd"] + ["-p", "--output-format", "json"]
+    args = member["cmd"] + ["-p", "--output-format", "stream-json", "--verbose"]
     if model:
         args += ["--model", model]
     if effort:
@@ -1013,23 +1231,89 @@ def call_claude(
         box = {"sandbox": {"enabled": True, "autoAllowBashIfSandboxed": True}}
         args += ["--permission-mode", "acceptEdits", "--settings", json.dumps(box)]
     start = log.tell()
-    _, stdout = _run_subprocess(
+    returncode, events, stderr_tail, warnings, pid = _run_claude_stream(
         args,
         cwd=folder,
         env=environment(member),
         stdin_data=prompt or "",
-        stderr=log,
+        log=log,
         timeout=max(1.0, deadline - time.time()),
     )
-    data = _extract_json_object(stdout)
+    results = [event for event in events if event.get("type") == "result"]
+    data = results[-1] if results else {}
+    init = next((event for event in events if event.get("type") == "system" and event.get("subtype") == "init"), {})
+    session = str(data.get("session_id") or init.get("session_id") or resume or "")
+    actual_model = str(init.get("model") or "")
+    assistant_texts: list[str] = []
+    tool_calls = 0
+    for event in events:
+        if event.get("type") != "assistant":
+            continue
+        message = event.get("message")
+        content = message.get("content") if isinstance(message, dict) else None
+        if not isinstance(content, list):
+            continue
+        for block in content:
+            if not isinstance(block, dict):
+                continue
+            if block.get("type") == "tool_use":
+                tool_calls += 1
+            elif block.get("type") == "text" and block.get("text"):
+                assistant_texts.append(str(block["text"]))
+    answer = str(data.get("result") or (assistant_texts[-1] if assistant_texts else ""))
     if not data:
-        tail = _strip_ansi(stdout).strip()[-400:] or _log_tail(log, start)
+        tail = stderr_tail[-800:] or _log_tail(log, start)
         needs_login = bool(AUTH_ERROR_RE.search(tail))
-        raise Fail(("它还没登录，请用户自己在终端里登录一次：" if needs_login else "Claude Code 没返回结果：") + (tail or "看进度日志"))
-    if data.get("is_error"):
-        text = str(data.get("result") or data)[:400]
-        raise Fail(("它还没登录，请用户自己在终端里登录一次：" if AUTH_ERROR_RE.search(text) else "Claude Code 报错：") + text)
-    return {"answer": str(data.get("result", "")), "session": str(data.get("session_id", resume or "")), "problems": []}
+        log_name = getattr(log, "name", "")
+        warning_text = "；警告：" + "；".join(warnings) if warnings else ""
+        raise Fail(
+            ("它还没登录，请用户自己在终端里登录一次：" if needs_login else "Claude Code 没返回结构化结果：")
+            + (tail or "看进度日志")
+            + warning_text
+            + f"（成员 {member.get('short') or member.get('label') or 'claude'}，模型 {actual_model or model or '默认'}，"
+            f"PID {pid}，退出码 {returncode}，会话 {session or '无'}，进度日志 {log_name or '未知'}）"
+        )
+    usage = _claude_usage_totals(data)
+    metrics: dict[str, Any] = {
+        "duration_ms": data.get("duration_ms"),
+        "api_requests": int(data.get("num_turns") or sum(1 for e in events if e.get("type") == "assistant")),
+        "tool_calls": tool_calls,
+        "tokens": usage,
+        "cost_usd": data.get("total_cost_usd"),
+        "model": actual_model or model,
+        "session": session,
+        "pid": pid,
+        "returncode": returncode,
+        "has_unknown_cost": bool(data.get("hasUnknownModelCost")),
+    }
+    denials = data.get("permission_denials")
+    if denials:
+        warnings.append(f"Claude 报告了权限拒绝：{_short_value(denials, 300)}")
+    if data.get("hasUnknownModelCost"):
+        warnings.append("Claude 把当前模型标为未知成本，费用数字可能只是估算")
+    warnings = list(dict.fromkeys(warnings))
+    if data.get("is_error") or returncode != 0 or not answer.strip():
+        text = str(data.get("result") or stderr_tail or _log_tail(log, start))[:800]
+        needs_login = bool(AUTH_ERROR_RE.search(text))
+        log_name = getattr(log, "name", "")
+        warning_text = "；警告：" + "；".join(warnings) if warnings else ""
+        metric_text = _format_call_metrics({"metrics": metrics})
+        metric_text = f"；{metric_text}" if metric_text else ""
+        raise Fail(
+            ("它还没登录，请用户自己在终端里登录一次：" if needs_login else "Claude Code 报错：")
+            + text
+            + warning_text
+            + metric_text
+            + f"（成员 {member.get('short') or member.get('label') or 'claude'}，模型 {actual_model or model or '默认'}，"
+            f"PID {pid}，退出码 {returncode}，会话 {session or '无'}，进度日志 {log_name or '未知'}）"
+        )
+    return {
+        "answer": answer,
+        "session": session,
+        "problems": [],
+        "warnings": warnings,
+        "metrics": metrics,
+    }
 
 
 def call_agy(
@@ -1406,16 +1690,26 @@ def call(
         member, cmd=[newest(member["cmd"][0]) or member["cmd"][0]] + member["cmd"][1:], firm=firm
     )  # type: ignore[assignment]
     limit_min = limit_override if limit_override is not None else timeout_minutes()
+    scene_id = scene["id"] if scene else "test"
     started, answered = time.time(), threading.Event()
 
     def still_waiting() -> None:
-        # Most members print nothing until they finish. With no sign of life for minutes, a lead goes digging through
-        # processes and this script's source to find out whether the run hung.
+        # Most members print nothing until they finish. Show the latest streamed activity when one exists.
         while not answered.wait(HEARTBEAT):
-            say(f"还在等 {name}，已经 {int(time.time() - started) // 60} 分钟（最多等 {limit_min:g} 分钟），这是正常的，不用重派")
+            elapsed = int(time.time() - started) // 60
+            tail = _log_tail(log, log_start, 1000)
+            activity = next(
+                (line.strip() for line in reversed(tail.splitlines()) if line.strip().startswith("[claude]")),
+                "",
+            )
+            suffix = f"；最近活动：{_short_value(activity, 180)}" if activity else ""
+            say(
+                f"还在等 {name}，已经 {elapsed} 分钟（最多等 {limit_min:g} 分钟）"
+                f"{suffix}。这是正常的，不用重派"
+            )
 
-    threading.Thread(target=still_waiting, daemon=True).start()
     log_start = log.tell()
+    threading.Thread(target=still_waiting, daemon=True).start()
     try:
         return CALL[resolved_member["kind"]](
             resolved_member, model, effort, folder, prompt, write, resume, log, time.time() + limit_min * 60.0
@@ -1423,7 +1717,17 @@ def call(
     except subprocess.TimeoutExpired:
         tail = " ".join(_log_tail(log, log_start, 240).split())
         detail = f"（最后日志：{tail}）" if tail else ""
-        raise Fail(f"超过 {limit_min:g} 分钟没答完，已停下{detail}")
+        raise Fail(
+            f"成员 {name} 超过 {limit_min:g} 分钟没答完，已停下"
+            f"（场景 {scene_id}，模型 {model or '默认'}，深度 {effort or '默认'}）{detail}"
+        )
+    except Fail as error:
+        if error.code == 2 and name not in str(error):
+            raise Fail(
+                f"成员 {name}（场景 {scene_id}，模型 {model or '默认'}，深度 {effort or '默认'}）：{error}",
+                error.code,
+            ) from error
+        raise
     except FileNotFoundError:
         raise Fail(f"找不到 {name} 的程序：{resolved_member['cmd'][0]}，重新跑一次 setup", 1)
     finally:
@@ -1816,7 +2120,11 @@ def test(args: list[str]) -> None:
             line = (
                 f"{name}：{'写出了文件，正常' if wrote else '没写出文件，不正常'}；它说：{answer_text[:80] or '（没回答）'}"
                 + "".join(f"；{' '.join(p.split())}" for p in got["problems"])
+                + "".join(f"；警告：{' '.join(w.split())}" for w in got.get("warnings", []))
             )
+            metrics = _format_call_metrics(got)
+            if metrics:
+                line += f"；{metrics}"
             shutil.rmtree(folder, ignore_errors=True)
         with state_lock():
             latest_cfg = load()
@@ -1972,6 +2280,12 @@ def run(args: list[str]) -> None:
         if not explicit_to and fallbacks:
             say(f"不要对 {name} 连着重试；未点名可改用下一顺位：--to {fallbacks[0]}")
         raise Fail("没拿到回答，原因看进度日志")
+
+    for warning in got.get("warnings", []):
+        say(f"警告：{warning}")
+    metrics = _format_call_metrics(got)
+    if metrics:
+        say(metrics)
 
     note_success(name, f"{name}:{got['session']}" if got["session"] else "", next_round)
     if name not in config["tested"] or not config["tested"][name].get("answers"):
