@@ -394,6 +394,42 @@ class CliIntegrationTests(unittest.TestCase):
         self.assertIn("a", state["failed"])  # b finishing later did not wipe it
         self.assertIn("b:s-slow", state["rounds"])
 
+    def test_history_tracks_project_across_working_directories(self) -> None:
+        self.write_config({
+            "members": {"m": {"kind": "claude", "cmd": self.fake_claude_cmd, "short": "M"}},
+            "tested": {}, "scenes": {},
+        })
+        state = self.cfg.with_name("state.json")
+        state.write_text('{"rounds":{"old:id":2},"failed":{}}', encoding="utf-8")
+        work = self.root / "repo-copy"
+        work.mkdir()
+
+        def history(*args: str) -> list[dict]:
+            result = self.run_cast("history", *args)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            return json.loads(result.stdout)
+
+        self.assertEqual(history("--global"), [])
+        first = self.run_cast("run", "ask", str(work), "private task", "--to", "m",
+                              "--project", str(self.repo), "--title", "design", extra_env={"MOCK_MODE": "echo_prompt"})
+        self.assertEqual(first.returncode, 0, first.stderr)
+        self.assertEqual(history(str(work), "--to", "m"), [])
+        self.assertEqual(history(str(self.repo), "--to", "other"), [])
+        second = self.run_cast("run", "ask", str(work), "follow up", "--resume", "m:sess-1",
+                               extra_env={"MOCK_MODE": "echo_prompt"})
+        self.assertEqual(second.returncode, 0, second.stderr)
+        third = self.run_cast("run", "ask", str(work), "new task", "--to", "m",
+                              extra_env={"MOCK_MODE": "echo_args"})
+        self.assertEqual(third.returncode, 0, third.stderr)
+        rows = history(str(self.repo), "--to", "m", "--tree", "--all")
+        self.assertEqual([(r["title"], r["rounds"]) for r in rows], [("design", 2)])
+        self.assertEqual(history(str(self.root), "--to", "m"), [])
+        self.assertEqual(history(str(self.root), "--to", "m", "--tree", "--all"), history("--global"))
+        self.assertEqual(history(str(self.root), "--to", "m", "--tree")[0]["resume"], "m:s-args")
+        saved = state.read_text(encoding="utf-8")
+        self.assertNotIn("private task", saved)
+        self.assertEqual(json.loads(saved)["rounds"]["old:id"], 2)
+
     def test_max_rounds_delivers_resume_prompt_and_blocks_third_round(self) -> None:
         self.write_config({
             "members": {"m": {"kind": "claude", "cmd": self.fake_claude_cmd, "short": "M"}},

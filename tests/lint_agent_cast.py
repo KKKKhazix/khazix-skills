@@ -21,6 +21,7 @@ SECRET_RE = re.compile(
     r"(sk-[A-Za-z0-9]{20,}|ghp_[A-Za-z0-9]{20,}|xox[baprs]-[A-Za-z0-9-]{10,}|CLAUDE_CODE_OAUTH_TOKEN\s*=\s*\S+)"
 )
 KNOWN_FLAGS = {
+    "--project", "--title", "--tree", "--all", "--global",
     "--me", "--to", "--resume", "--first", "--order", "--for", "--model", "--effort",
     "--env-file", "--allow-dirty", "--force", "--diff",
     "--acp", "--output-format", "--print-timeout", "--conversation", "--settings",

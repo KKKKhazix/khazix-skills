@@ -9,8 +9,10 @@
   cast.py models <成员>                        查看这个成员可选的模型和思考深度
   cast.py member <名字> <接入方式> <启动命令...>  手动添加一个成员（接入方式：codex | claude | agy | zcode | openclaw | acp）
           [--model M] [--effort E] [--env-file F]（启动命令自带同名参数时，前面加 -- 隔开）
-  cast.py run <场景> <目录> <任务，或写着任务的文件> [--to <成员>] [--me <成员>] [--resume <会话 ID>]
-          [--diff <基线|HEAD>] [--model M] [--effort E] [--allow-dirty] [--force]
+  cast.py history <项目目录> --to <成员> [--all] [--tree]   --tree 包含子项目
+  cast.py history --global [--to <成员>]         查看所有项目的历史（JSON）
+  cast.py run <场景> <目录> <任务，或写着任务的文件> [--to <成员>] [--me <成员>] [--resume <会话 ID>] [--title <短标题>]
+          [--project <归属项目目录>] [--diff <基线|HEAD>] [--model M] [--effort E] [--allow-dirty] [--force]
 
 run 先打印对方的最终回答，再打印后续处理提示，最后一行是会话 ID；进度写进日志文件，路径输出到标准错误。
 退出码：0 完成；1 调用参数有误，或被护栏拦下（目录不干净、轮数用完）；2 没拿到回答，或该成员刚失败过、未通过测试；
@@ -99,6 +101,7 @@ class Config(TypedDict):
 
 
 class RuntimeState(TypedDict):
+    history: dict[str, dict[str, Any]]
     rounds: dict[str, int]
     failed: dict[str, dict[str, Any]]
 
@@ -260,11 +263,12 @@ def load_state() -> RuntimeState:
             if isinstance(raw, dict):
                 return {
                     "rounds": dict(raw.get("rounds") or {}),
+                    "history": dict(raw.get("history") or {}),
                     "failed": dict(raw.get("failed") or {}),
                 }
         except (OSError, ValueError):
             pass
-    return {"rounds": {}, "failed": {}}
+    return {"rounds": {}, "failed": {}, "history": {}}
 
 
 def save_state(state: RuntimeState) -> None:
@@ -280,12 +284,53 @@ def note_failure(name: str, why: str) -> None:
         save_state(state)
 
 
-def note_success(name: str, session_key: str = "", round_no: int = 0) -> None:
+def project_key(folder: str) -> str:
+    return os.path.normcase(os.path.realpath(folder))
+
+
+def history(args: list[str]) -> None:
+    switches = flags(args, "--all", "--tree", "--global")
+    name = options(args, "--to").get("to")
+    if "global" in switches:
+        if args or "tree" in switches:
+            raise Fail("用法：history --global [--to <成员>]", 1)
+        folder = None
+    else:
+        if len(args) != 1 or not os.path.isdir(args[0]) or not name:
+            raise Fail("用法：history <项目目录> --to <成员> [--all] [--tree]", 1)
+        folder = project_key(args[0])
+    state = load_state()
+    rows = []
+    for key, item in sorted(state["history"].items(), key=lambda pair: pair[1]["at"], reverse=True):
+        project = item.get("project") or item["folder"]
+        if name and item["member"] != name:
+            continue
+        if folder and project != folder and not (
+            "tree" in switches and project.startswith(os.path.join(folder, ""))
+        ):
+            continue
+        rows.append({"resume": key, "title": item["title"], "rounds": state["rounds"].get(key, 1),
+                     "member": item["member"], "project": project,
+                     "updated": datetime.datetime.fromtimestamp(item["at"]).astimezone().isoformat(timespec="seconds")})
+        if folder and "all" not in switches:
+            break
+    print(json.dumps(rows, ensure_ascii=False))
+
+
+def note_success(name: str, session_key: str = "", round_no: int = 0, *,
+                 folder: str = "", title: str = "", fallback: str = "", project: str = "") -> None:
     with state_lock():
         state = load_state()
         state["failed"].pop(name, None)
         if session_key:
             state["rounds"][session_key] = round_no
+            if folder:
+                previous = state["history"].get(session_key, {})
+                state["history"][session_key] = {
+                    "member": name, "folder": project_key(folder), "at": time.time(),
+                    "project": previous.get("project") or project_key(project or previous.get("folder") or folder),
+                    "title": title or previous.get("title") or fallback,
+                }
         save_state(state)
 
 
@@ -1593,6 +1638,7 @@ def show(args: list[str]) -> None:
     print("玩得开心！")
 
     print("\n【给你自己看的】")
+    print("- 按 SKILL.md 先查 history 再选择会话。新会话用 --project 指定原项目目录，--title 写无敏感信息的短标题。")
     if me is None:
         print("- 提醒：还没自动认出你是哪个成员，调用 show/run 时请加上 --me <你自己的成员名>，免得调到自己。")
     for name, m in config["members"].items():
@@ -1840,11 +1886,15 @@ def test(args: list[str]) -> None:
 
 def run(args: list[str]) -> None:
     switched = flags(args, "--allow-dirty", "--force")
-    extra = options(args, "--resume", "--to", "--me", "--diff", "--model", "--effort")
+    extra = options(args, "--resume", "--to", "--me", "--diff", "--model", "--effort", "--title", "--project")
+    project = extra.get("project", "")
+    if "project" in extra and not os.path.isdir(project):
+        raise Fail("--project 需要有效的项目目录", 1)
+    title = " ".join(extra.get("title", "").split())[:40]
     if len(args) != 3 or not os.path.isdir(args[1]) or not args[2].strip():
         raise Fail(
             "用法：run <场景> <目录> <任务，或写着任务的文件> [--to <成员>] [--me <你自己的成员名>] "
-            "[--resume <会话 ID>] [--diff <基线|HEAD>] [--model M] [--effort E] [--allow-dirty] [--force]",
+            "[--resume <会话 ID>] [--title <短标题>] [--project <项目目录>] [--diff <基线|HEAD>] [--model M] [--effort E] [--allow-dirty] [--force]",
             1,
         )
     once = {key: extra[key] for key in ("model", "effort") if key in extra}
@@ -1866,6 +1916,8 @@ def run(args: list[str]) -> None:
                 resume = raw_resume
         else:
             resume = raw_resume
+    if "resume" in extra and not resume.strip():
+        raise Fail("续接需要有效的会话 ID。", 1)
     if told and extra.get("to") and told != extra["to"]:
         raise Fail(f"--to {extra['to']} 与 --resume 里的成员 {told} 不一致，请只保留正确的那个。", 1)
     task_path = os.path.expanduser(args[2])
@@ -1886,7 +1938,7 @@ def run(args: list[str]) -> None:
         raise Fail(f"场景 {scene['id']} 现在没有能用的成员：先跑 setup 和 test。", 4)
     if name not in config["members"]:
         raise Fail(f"没有 {name} 这个成员，现有：{'、'.join(config['members'])}", 1)
-    if name == me:
+    if name == me and not resume:
         say("目前可用的只有你自己：它会另开一段全新对话来做，独立性不如换一个模型")
 
     fallbacks = [n for n in order if n != name and n != me]
@@ -1973,7 +2025,6 @@ def run(args: list[str]) -> None:
             say(f"不要对 {name} 连着重试；未点名可改用下一顺位：--to {fallbacks[0]}")
         raise Fail("没拿到回答，原因看进度日志")
 
-    note_success(name, f"{name}:{got['session']}" if got["session"] else "", next_round)
     if name not in config["tested"] or not config["tested"][name].get("answers"):
         with state_lock():
             latest_cfg = load()
@@ -2004,6 +2055,8 @@ def run(args: list[str]) -> None:
         problems.append(f"它在 {folder} 里提交了或换了分支（{head_before[:8]} → {head_after[:8]}）")
     if not scene["write"] and (changed := touched(before, after)):
         problems.append("这一轮只让看，但目录里这些文件变了：" + "、".join(changed[:20]))
+    note_success(name, f"{name}:{got['session']}" if got["session"] else "", next_round,
+                 folder="" if problems else folder, title=title, fallback=scene["name"], project=project)
     if problems:
         for problem in problems:
             say(f"注意：{problem}")
@@ -2020,6 +2073,7 @@ COMMANDS: dict[str, Callable[[list[str]], None]] = {
     "models": models,
     "member": member,
     "run": run,
+    "history": history,
 }
 
 
