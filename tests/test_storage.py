@@ -103,6 +103,43 @@ class StorageTests(unittest.TestCase):
         except OSError: self.skipTest('symlink creation unavailable')
         self.assertEqual(self.delete([self.cache])[0],200)
         self.assertEqual((outside/'keep').read_text(),'keep')
+    def test_batch_delete_continues_after_one_path_fails(self):
+        other=self.home/'other'; other.write_text('x')
+        server.RM_ALLOW.add(str(other))
+        real_delete=server.hard_delete
+        def flaky(path):
+            if path==str(other): raise PermissionError(13,'busy')
+            real_delete(path)
+        with patch.object(server,'hard_delete',side_effect=flaky):
+            code,body=self.delete([other,self.cache])
+        payload=json.loads(body)
+        self.assertEqual(code,500)
+        self.assertFalse(self.cache.exists())
+        self.assertTrue(other.exists())
+        self.assertEqual(payload['done'],[str(self.cache)])
+        self.assertEqual([f['path'] for f in payload['failed']],[str(other)])
+        self.assertIn('busy',payload['failed'][0]['error'])
+        self.assertIn('成功 1 条 / 失败 1 条',payload['error'])
+        self.assertIn(str(other),payload['error'])
+    def test_winerror_lock_is_explained_in_failure_list(self):
+        target=self.cache/'file'
+        server.RM_ALLOW.add(str(target))
+        err=PermissionError(13,'locked'); err.winerror=32
+        with patch.object(server,'hard_delete',side_effect=err):
+            code,body=self.delete([target])
+        payload=json.loads(body)
+        self.assertEqual(code,500)
+        self.assertTrue(target.exists())
+        self.assertEqual(payload['done'],[])
+        self.assertEqual(payload['failed'],[{'path':str(target),
+            'error':'该文件被运行中的程序占用（常见：浏览器 / IDE / 正在构建的进程），关闭对应应用后重试'}])
+        self.assertIn('关闭对应应用后重试',payload['error'])
+    def test_unreadable_subdir_is_skipped_during_validation(self):
+        def fake_walk(path,followlinks=False,onerror=None):
+            if onerror: onerror(PermissionError(13,'Permission denied',str(path)))
+            yield path,[],[]
+        with patch.object(server.os,'walk',fake_walk):
+            self.assertEqual(server.validate_path(str(self.cache),'rm',server.RM_ALLOW),str(self.cache))
     @unittest.skipUnless(sys.platform=='win32', 'Windows junction')
     def test_windows_junction_is_not_counted(self):
         target=self.home/'target'; target.mkdir(); (target/'file').write_bytes(b'x'*2048)
