@@ -4,7 +4,7 @@
 
 `storage-analyzer/scripts/scan.py` 生成磁盘事实，分析结果 JSON 给出候选路径；静态 HTML 没有操作权限。只有本机 `server.py` 加入本轮 token、路径白名单和 `/action` 后，页面才可请求打开、移废纸篓或删除。
 
-一次清理由页面按钮、`data-paths` 中尚未处理的路径、`.cleaned` 样式，以及服务器响应 `ok/error/done` 共同表达：待确认 → 处理中 → 完成/部分完成/结果未确认。`report_template.html` 的 `postAction` 管请求中按钮；`doDelete/doBatch` 更新剩余路径和完成徽标；`server.py:Handler.do_POST` 先校验整批，再依序调用操作系统，每做成一路才加入 `done`。
+一次清理由页面按钮、`data-paths` 中尚未处理的路径、`.cleaned` 样式，以及服务器响应 `ok/error/done/failed` 共同表达：待确认 → 处理中 → 完成/部分完成/结果未确认。`report_template.html` 的 `postAction` 管请求中按钮；`doDelete/doBatch` 更新剩余路径和完成徽标；`server.py:Handler.do_POST` 先校验整批，再依序调用操作系统，每做成一路才加入 `done`，单路失败跳过并继续，最后在 `failed` 和 `error` 中汇总「成功 X 条 / 失败 Y 条」与完整失败清单；WinError 5/32 映射为被占用提示。
 
 请求执行时禁用同一组的整组和单项按钮，避免批量清理尚未结束就从单项入口再次处理相同路径；收到结果后恢复未完成项的按钮。
 

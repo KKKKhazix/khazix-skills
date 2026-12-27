@@ -206,14 +206,22 @@ def validate_path(path, mode, allow):
         # A git checkout/worktree is not disposable cache, including its children.
         if any((parent / ".git").exists() or parent.name == ".git" for parent in (Path(rp), *Path(rp).parents)):
             raise ValueError("项目或工作区请使用项目自身的清理流程：" + path)
-        def fail(error):
-            raise error
+        def skip_unreadable(error):
+            # An unreadable subdirectory must not reject the whole batch.
+            return None
         if os.path.isdir(rp):
-            for base, dirs, files in os.walk(rp, followlinks=False, onerror=fail):
+            for base, dirs, files in os.walk(rp, followlinks=False, onerror=skip_unreadable):
                 if ".git" in dirs or ".git" in files:
                     raise ValueError("目录包含项目或工作区：" + path)
                 dirs[:] = [d for d in dirs if not is_link(os.path.join(base, d))]
     return rp
+
+
+def describe_delete_error(exc):
+    """Map common Windows lock errors to an actionable message; keep others as-is."""
+    if getattr(exc, "winerror", None) in (5, 32):
+        return "该文件被运行中的程序占用（常见：浏览器 / IDE / 正在构建的进程），关闭对应应用后重试"
+    return str(exc) or exc.__class__.__name__
 
 
 def hard_delete(path):
@@ -331,6 +339,7 @@ class Handler(BaseHTTPRequestHandler):
             self._send(403, json.dumps({"ok": False, "error": str(e)}))
             return
         done = []
+        failed = []
         for p, rp in zip(paths, resolved):
             try:
                 if mode == "open":
@@ -349,8 +358,13 @@ class Handler(BaseHTTPRequestHandler):
                         hard_delete(rp)
                 done.append(p)
             except Exception as e:
-                self._send(500, json.dumps({"ok": False, "error": str(e), "done": done}))
-                return
+                failed.append({"path": p, "error": describe_delete_error(e)})
+        if failed:
+            summary = "成功 %d 条 / 失败 %d 条：%s" % (
+                len(done), len(failed),
+                "；".join("%s：%s" % (f["path"], f["error"]) for f in failed))
+            self._send(500, json.dumps({"ok": False, "error": summary, "done": done, "failed": failed}))
+            return
         self._send(200, json.dumps({"ok": True, "done": done}))
 
 

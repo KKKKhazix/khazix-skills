@@ -55,3 +55,29 @@ eval(source);
 '''
         result = subprocess.run(["node", "-e", script, str(template)], capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_failed_paths_show_success_failure_summary(self):
+        template = Path(__file__).resolve().parents[1] / "storage-analyzer/assets/report_template.html"
+        script = r'''
+const fs = require('node:fs');
+const assert = require('node:assert/strict');
+const html = fs.readFileSync(process.argv[1], 'utf8');
+const source = html.slice(html.indexOf('function doDelete('), html.indexOf('function doOpen('));
+const status = {}, item = {classList: {add() {}}, querySelector() {return null;}};
+const wrap = {dataset: {paths: btoa(JSON.stringify(['/first', '/second']))},
+  querySelector: () => status, querySelectorAll: () => [], closest: () => item};
+const button = {closest: () => wrap};
+global.confirm = () => true;
+global.postAction = async () => ({ok: false, done: ['/first'],
+  failed: [{path: '/second', error: 'busy'}],
+  error: '成功 1 条 / 失败 1 条：/second：busy'});
+eval(source);
+(async () => {
+  doDelete(button, 'rm');
+  await new Promise(resolve => setImmediate(resolve));
+  assert.match(status.textContent, /成功 1 条 \/ 失败 1 条/);
+  assert.match(status.textContent, /\/second：busy/);
+})();
+'''
+        result = subprocess.run(["node", "-e", script, str(template)], capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)

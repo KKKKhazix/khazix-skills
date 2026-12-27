@@ -318,6 +318,9 @@ function doBatch(btn, mode){
       status.textContent = mode==='rm' ? `✓ 已删除 ${completed.length} 项` : `✓ 已移 ${completed.length} 项到废纸篓`;
       status.className='del-status sec-status ok';
       secActions.querySelectorAll('.del-btn').forEach(b=>b.remove());
+    } else if(res.failed && res.failed.length){
+      status.textContent = res.error || `成功 ${(res.done || []).length} 条 / 失败 ${res.failed.length} 条`;
+      status.className='del-status sec-status err';
     } else { status.textContent=`已处理 ${(res.done || []).length} 个路径；`+(res.error||'失败'); status.className='del-status sec-status err'; }
   });
 }
@@ -367,6 +370,9 @@ function doDelete(btn, mode){
         const badge = item.querySelector('.item-head .item-badge');
         if(badge) badge.textContent = mode==='rm' ? '已删除' : '已移废纸篓';
       }
+    } else if(res.failed && res.failed.length){
+      status.textContent = res.error || `成功 ${(res.done || []).length} 条 / 失败 ${res.failed.length} 条`;
+      status.className='del-status err';
     } else { status.textContent=`已处理 ${(res.done || []).length} 个路径；`+(res.error||'失败'); status.className='del-status err'; }
   });
 }
