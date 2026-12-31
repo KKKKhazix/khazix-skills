@@ -1476,6 +1476,13 @@ def setup(args: list[str]) -> None:
                 if not path and (path := newest(pattern)):
                     saved = pattern
             if not (path and saved):
+                if agent["id"] == "antigravity" and os.path.isfile(
+                    os.path.expanduser("~/AppData/Local/Programs/Antigravity/Antigravity.exe")
+                ):
+                    existing = config["members"].get("antigravity")
+                    if not existing or not (shutil.which(existing["cmd"][0]) or newest(existing["cmd"][0])):
+                        say("检测到 Antigravity 桌面版，但未找到 agy。请独立安装 Antigravity CLI："
+                            "https://antigravity.google/docs/getting-started/?tab=cli ，然后重新运行 setup。")
                 continue
             if agent["id"] not in config["members"]:
                 entry: MemberConfig = {

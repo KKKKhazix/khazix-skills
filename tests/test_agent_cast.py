@@ -593,6 +593,43 @@ class CliIntegrationTests(unittest.TestCase):
         picked = cast.newest(str(self.root / "apps" / "*" / f"tool{ext}"))
         self.assertEqual(picked, str(v10))
 
+    def test_setup_finds_standalone_windows_agy_outside_path(self) -> None:
+        home = self.root / "profile"
+        empty_bin = self.root / "empty-bin"
+        empty_bin.mkdir()
+        agy = home / "AppData" / "Local" / "agy" / "bin" / "agy.exe"
+        agy.parent.mkdir(parents=True)
+        write_exec(agy, "fixture only: setup must not execute it")
+        env = {"HOME": str(home), "USERPROFILE": str(home), "PATH": str(empty_bin)}
+        res = self.run_cast("setup", extra_env=env)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        cfg = json.loads(self.cfg.read_text(encoding="utf-8"))
+        self.assertIn("antigravity", cfg["members"])
+        self.assertEqual(cfg["members"]["antigravity"]["kind"], "agy")
+        res = self.run_cast("show", extra_env=env)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertRegex(res.stdout, r"Gemini|Antigravity")
+
+    def test_setup_explains_desktop_only_antigravity_installation(self) -> None:
+        home = self.root / "profile"
+        empty_bin = self.root / "empty-bin"
+        empty_bin.mkdir()
+        desktop = home / "AppData" / "Local" / "Programs" / "Antigravity" / "Antigravity.exe"
+        desktop.parent.mkdir(parents=True)
+        write_exec(desktop, "fixture only: setup must not execute it")
+        env = {"HOME": str(home), "USERPROFILE": str(home), "PATH": str(empty_bin)}
+        res = self.run_cast("setup", extra_env=env)
+        self.assertEqual(res.returncode, 1, res.stderr)
+        self.assertIn("独立安装 Antigravity CLI", res.stderr)
+        self.assertFalse(self.cfg.exists())
+
+        # Another configured agy may live outside the standard location.
+        custom = write_exec(self.root / "custom-agy.exe", "fixture only")
+        self.write_config({"members": {"antigravity": {"kind": "agy", "cmd": [custom]}}, "tested": {}, "scenes": {}})
+        res = self.run_cast("setup", extra_env=env)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertNotIn("独立安装 Antigravity CLI", res.stderr)
+
     def test_setup_ignores_missing_paths_and_repairs_broken_member(self) -> None:
         fake_bin = self.root / "bin"
         fake_bin.mkdir()
