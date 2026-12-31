@@ -80,6 +80,8 @@ mkdir -p ~/.gemini/config/skills && ln -sfn ~/.agents/skills/agent-cast ~/.gemin
 
 目前在 macOS 上完整实测过全部 15 个工具；已做 Windows 与 Linux 跨平台适配并通过三端自动化测试（Windows 11 实机核验过扫描、启动与超时清理，各工具真机账号调用欢迎反馈；Windows 若无 `python3`，助手会自动改用 `python` 或 `py -3`）。
 
+Windows 上 Antigravity 桌面版和 CLI 是独立安装的。若只装了桌面版，按 [Google 官方 CLI 安装说明](https://antigravity.google/docs/getting-started/?tab=cli) 安装 `agy`（默认目录 `%LOCALAPPDATA%\agy\bin`），再运行 `cast.py setup`。即使该默认目录尚未进入 PATH，也会自动查找其中的 `agy.exe`。
+
 ## 机制与边界（技术说明）
 
 - **主助手负责核实和拍板**：另一个模型返回的结论都当作线索，主助手会对照真实代码核实后再采纳。
